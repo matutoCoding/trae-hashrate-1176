@@ -100,23 +100,100 @@ export const scheduleService = {
       o.orderIds.includes(appointment.id),
     );
 
-    if (relatedOccupancies.length > 0) {
-      const batches = dataProvider.getAllBatches();
+    const batches = dataProvider.getAllBatches();
+    const allAppointments = dataProvider.getAllAppointments();
 
-      relatedOccupancies.forEach((occupancy) => {
+    const dressItemIds = appointment.dressItems.map((d) => d.itemId);
+
+    for (const occupancy of relatedOccupancies) {
+      const remainingOrderIds = occupancy.orderIds.filter(
+        (oid) => oid !== appointment.id,
+      );
+
+      if (remainingOrderIds.length === 0) {
         dataProvider.updateOccupancy(occupancy.id, { status: 'cancelled' });
 
-        for (const batch of batches) {
-          const batchItem = batch.items.find((bi) => bi.id === occupancy.itemId);
-          if (batchItem) {
-            dataProvider.updateBatchItem(batch.id, occupancy.itemId, {
-              status: 'available',
-              currentOrderId: undefined,
-            });
-            break;
+        if (dressItemIds.includes(occupancy.itemId)) {
+          const otherActiveOccForItem = allOccupancies.filter(
+            (o) =>
+              o.id !== occupancy.id &&
+              o.itemId === occupancy.itemId &&
+              o.status === 'active',
+          );
+
+          if (otherActiveOccForItem.length === 0) {
+            for (const batch of batches) {
+              const batchItem = batch.items.find(
+                (bi) => bi.id === occupancy.itemId,
+              );
+              if (batchItem) {
+                dataProvider.updateBatchItem(batch.id, occupancy.itemId, {
+                  status: 'available',
+                  currentOrderId: undefined,
+                });
+                break;
+              }
+            }
+          } else {
+            const nextOcc = otherActiveOccForItem[0];
+            const nextOrderId = nextOcc.orderIds[0];
+            for (const batch of batches) {
+              const batchItem = batch.items.find(
+                (bi) => bi.id === occupancy.itemId,
+              );
+              if (batchItem && batchItem.currentOrderId === appointment.id) {
+                dataProvider.updateBatchItem(batch.id, occupancy.itemId, {
+                  currentOrderId: nextOrderId,
+                });
+                break;
+              }
+            }
           }
         }
-      });
+      } else {
+        dataProvider.deleteOccupancy(occupancy.id);
+
+        for (const oid of remainingOrderIds) {
+          const relatedApt = allAppointments.find((a) => a.id === oid);
+          if (relatedApt) {
+            const newOcc = dataProvider.createOccupancy({
+              itemId: occupancy.itemId,
+              rfid: occupancy.rfid,
+              customerId: occupancy.customerId,
+              customerName: occupancy.customerName,
+              startTime: relatedApt.startTime,
+              endTime: relatedApt.endTime,
+              source: occupancy.source === 'merged' ? 'split_part' : occupancy.source,
+              status: 'active',
+              orderIds: [oid],
+            });
+
+            if (relatedApt.occupancyIds) {
+              const updatedIds = relatedApt.occupancyIds
+                .filter((occId) => occId !== occupancy.id)
+                .concat(newOcc.id);
+              dataProvider.updateAppointment(oid, { occupancyIds: updatedIds });
+            } else if (relatedApt.occupancyId === occupancy.id) {
+              dataProvider.updateAppointment(oid, {
+                occupancyId: newOcc.id,
+                occupancyIds: [newOcc.id],
+              });
+            }
+          }
+        }
+
+        dataProvider.createOccupancy({
+          itemId: occupancy.itemId,
+          rfid: occupancy.rfid,
+          customerId: occupancy.customerId,
+          customerName: occupancy.customerName,
+          startTime: appointment.startTime,
+          endTime: appointment.endTime,
+          source: occupancy.source === 'merged' ? 'split_part' : occupancy.source,
+          status: 'cancelled',
+          orderIds: [appointment.id],
+        });
+      }
     }
 
     return dataProvider.updateAppointment(id, { status: 'cancelled' });

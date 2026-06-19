@@ -125,12 +125,39 @@ export const mergeOccupancies = (
   mergedCount: number;
 } => {
   const allOccupancies = dataProvider.getAllOccupancies();
-  const blocks = occupancyIds
-    .map((id) => allOccupancies.find((o) => o.id === id))
-    .filter((o): o is OccupancyBlock => o !== undefined);
 
-  if (blocks.length < 2) {
-    throw new Error('至少需要2个占用块才能合并');
+  const notFoundIds = occupancyIds.filter(
+    (id) => !allOccupancies.some((o) => o.id === id),
+  );
+  if (notFoundIds.length > 0) {
+    throw new Error(
+      `以下占用ID不存在：${notFoundIds.join(', ')}，请检查后重试`,
+    );
+  }
+
+  const blocks = occupancyIds.map((id) => {
+    const o = allOccupancies.find((occ) => occ.id === id);
+    return o!;
+  });
+
+  const mismatchedItemIds = blocks.filter((b) => b.itemId !== itemId);
+  if (mismatchedItemIds.length > 0) {
+    const details = mismatchedItemIds
+      .map((b) => `${b.id}（实际礼服: ${b.itemId}）`)
+      .join('、');
+    throw new Error(
+      `传入的礼服ID（${itemId}）与占用块实际礼服不一致：${details}`,
+    );
+  }
+
+  const mismatchedCustomerIds = blocks.filter((b) => b.customerId !== customerId);
+  if (mismatchedCustomerIds.length > 0) {
+    const details = mismatchedCustomerIds
+      .map((b) => `${b.id}（实际客户: ${b.customerName}/${b.customerId}）`)
+      .join('、');
+    throw new Error(
+      `传入的客户ID（${customerId}）与占用块实际客户不一致：${details}`,
+    );
   }
 
   const validity = checkMergeValidity(blocks);

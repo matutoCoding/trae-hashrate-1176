@@ -398,6 +398,7 @@ export const useStore = create<AppStore>((set, get) => ({
           ),
         }));
         await get().loadOccupancies();
+        await get().loadBatches();
       }
       return data || undefined;
     } catch (error) {
