@@ -1,0 +1,579 @@
+import { useState, useMemo } from 'react';
+import dayjs from 'dayjs';
+import {
+  ClipboardList,
+  Search,
+  Plus,
+  Filter,
+  Eye,
+  Edit2,
+  Ban,
+  Phone,
+  User,
+  Shirt,
+  Sparkles,
+  PartyPopper,
+  CalendarDays,
+  RefreshCw,
+  Download,
+  FileText,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { mockAppointments } from '@/data/mockData';
+import type { Appointment } from '../../shared/types';
+import StatusBadge, { type AppointmentStatus } from '@/components/ui/StatusBadge';
+import { useToast } from '@/hooks/useToast';
+import { useNavigate } from 'react-router-dom';
+import DataTable, { type Column } from '@/components/ui/DataTable';
+
+type TypeFilter = '' | 'fitting' | 'rental';
+type StatusFilter = '' | Appointment['status'];
+
+export default function AppointmentList() {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [keyword, setKeyword] = useState('');
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  const filteredAppointments = useMemo(() => {
+    return mockAppointments.filter((apt) => {
+      const searchLower = keyword.toLowerCase().trim();
+      const matchKeyword =
+        searchLower === '' ||
+        apt.customer.brideName.toLowerCase().includes(searchLower) ||
+        apt.customer.groomName.toLowerCase().includes(searchLower) ||
+        apt.customer.phone.includes(searchLower) ||
+        apt.orderNo.toLowerCase().includes(searchLower);
+      const matchType = typeFilter === '' || apt.type === typeFilter;
+      const matchStatus = statusFilter === '' || apt.status === statusFilter;
+      let matchDate = true;
+      if (dateFrom) {
+        matchDate = matchDate && dayjs(apt.startTime).isSameOrAfter(dayjs(dateFrom), 'day');
+      }
+      if (dateTo) {
+        matchDate = matchDate && dayjs(apt.startTime).isSameOrBefore(dayjs(dateTo), 'day');
+      }
+      return matchKeyword && matchType && matchStatus && matchDate;
+    });
+  }, [keyword, typeFilter, statusFilter, dateFrom, dateTo]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredAppointments.length / pageSize));
+
+  const getPageNumbers = () => {
+    const pages: (number | string)[] = [];
+    const maxVisible = 5;
+    let start = Math.max(1, currentPage - Math.floor(maxVisible / 2));
+    const end = Math.min(totalPages, start + maxVisible - 1);
+    if (end - start + 1 < maxVisible) {
+      start = Math.max(1, end - maxVisible + 1);
+    }
+    for (let i = start; i <= end; i++) {
+      pages.push(i);
+    }
+    return pages;
+  };
+
+  const resetFilters = () => {
+    setKeyword('');
+    setTypeFilter('');
+    setStatusFilter('');
+    setDateFrom('');
+    setDateTo('');
+    setCurrentPage(1);
+  };
+
+  const handleCancel = (apt: Appointment) => {
+    if (apt.status === 'completed' || apt.status === 'cancelled') {
+      toast.warning('操作无效', '该预约状态无法取消');
+      return;
+    }
+    toast.success(
+      '取消预约',
+      `${apt.customer.brideName} & ${apt.customer.groomName} 的预约已提交取消申请`,
+    );
+  };
+
+  const handleView = (apt: Appointment) => {
+    toast.info('查看预约', `预约 ${apt.orderNo} 详情页正在开发中`);
+  };
+
+  const handleEdit = (apt: Appointment) => {
+    toast.info('修改预约', `正在打开预约 ${apt.orderNo} 的编辑页面`);
+  };
+
+  const handleExport = () => {
+    toast.success('导出数据', `预约列表已导出，共 ${filteredAppointments.length} 条记录`);
+  };
+
+  const typeBadge = (type: Appointment['type']) => {
+    if (type === 'fitting') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
+          <Sparkles className="w-3 h-3" />
+          试穿
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">
+        <PartyPopper className="w-3 h-3" />
+        租赁
+      </span>
+    );
+  };
+
+  const statsCards = useMemo(() => {
+    const today = dayjs('2025-06-20');
+    const todayList = mockAppointments.filter((a) => dayjs(a.startTime).isSame(today, 'day'));
+    const pending = mockAppointments.filter((a) => a.status === 'pending');
+    const confirmed = mockAppointments.filter((a) => a.status === 'confirmed');
+    const thisMonthRevenue = mockAppointments
+      .filter((a) => a.type === 'rental' && dayjs(a.startTime).isSame(today, 'month'))
+      .reduce((sum, a) => sum + a.deposit, 0);
+    return [
+      { label: '今日预约', value: todayList.length, color: 'from-rose-500 to-rose-400', icon: CalendarDays, sub: `待确认 ${pending.filter((p) => dayjs(p.startTime).isSame(today, 'day')).length}` },
+      { label: '待确认', value: pending.length, color: 'from-amber-500 to-amber-400', icon: Sparkles, sub: '需尽快联系客户' },
+      { label: '已确认', value: confirmed.length, color: 'from-sky-500 to-sky-400', icon: PartyPopper, sub: `其中本周 ${confirmed.filter((c) => dayjs(c.startTime).diff(today, 'day') <= 7).length}` },
+      { label: '本月预约收入', value: `¥${thisMonthRevenue.toLocaleString()}`, color: 'from-emerald-500 to-emerald-400', icon: FileText, sub: '仅计算已确认订单押金' },
+    ];
+  }, []);
+
+  const columns: Column<Appointment>[] = [
+    {
+      key: 'orderNo',
+      title: '订单号',
+      sortable: true,
+      width: '140px',
+      render: (row) => (
+        <div className="font-mono font-semibold text-brand-primary">{row.orderNo}</div>
+      ),
+    },
+    {
+      key: 'customer',
+      title: '客户信息',
+      sortable: false,
+      width: '220px',
+      render: (row) => (
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-100 to-gold-100 flex items-center justify-center shrink-0 shadow-sm">
+            <User className="w-5 h-5 text-brand-primary" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-medium text-brand-text truncate">
+              {row.customer.brideName} & {row.customer.groomName}
+            </div>
+            <div className="flex items-center gap-1 text-xs text-brand-text-muted mt-0.5">
+              <Phone className="w-3 h-3" />
+              {row.customer.phone}
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'dressCount',
+      title: '礼服件数',
+      sortable: true,
+      width: '100px',
+      align: 'center',
+      render: (row) => (
+        <div className="flex items-center justify-center gap-1.5">
+          <div className="w-7 h-7 rounded-lg bg-rose-50 flex items-center justify-center">
+            <Shirt className="w-3.5 h-3.5 text-rose-500" />
+          </div>
+          <span className="font-semibold text-brand-primary">
+            {row.dressItems.length > 0 ? row.dressItems.length : '-'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'type',
+      title: '类型',
+      sortable: true,
+      width: '100px',
+      align: 'center',
+      render: (row) => typeBadge(row.type),
+    },
+    {
+      key: 'timeRange',
+      title: '时间段',
+      sortable: true,
+      width: '220px',
+      render: (row) => {
+        const sameDay = dayjs(row.startTime).isSame(row.endTime, 'day');
+        return (
+          <div>
+            <div className="flex items-center gap-1 text-sm font-medium text-brand-text">
+              <CalendarDays className="w-3.5 h-3.5 text-gold-500 shrink-0" />
+              {dayjs(row.startTime).format('YYYY-MM-DD')}
+              {!sameDay && (
+                <>
+                  <ChevronRight className="w-3 h-3 text-brand-text-muted" />
+                  {dayjs(row.endTime).format('MM-DD')}
+                </>
+              )}
+            </div>
+            <div className="flex items-center gap-1 text-xs text-brand-text-muted mt-0.5 ml-5">
+              {dayjs(row.startTime).format('HH:mm')} - {dayjs(row.endTime).format('HH:mm')}
+              {row.type === 'rental' && !sameDay && (
+                <span className="badge-gold ml-1">
+                  {dayjs(row.endTime).diff(dayjs(row.startTime), 'day') + 1}天
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'deposit',
+      title: '押金',
+      sortable: true,
+      width: '110px',
+      align: 'right',
+      render: (row) => (
+        <div className="text-right">
+          <div className={cn(
+            'font-semibold',
+            row.deposit > 0 ? 'text-brand-primary' : 'text-brand-text-muted',
+          )}>
+            {row.deposit > 0 ? `¥${row.deposit.toLocaleString()}` : '-'}
+          </div>
+          {row.deposit > 0 && (
+            <div className="text-[10px] text-brand-text-muted mt-0.5">
+              {row.type === 'rental' ? '租赁押金' : '试穿定金'}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      title: '状态',
+      sortable: true,
+      width: '110px',
+      align: 'center',
+      render: (row) => (
+        <StatusBadge
+          status={row.status as AppointmentStatus}
+          category="appointment"
+          size="sm"
+        />
+      ),
+    },
+    {
+      key: 'actions',
+      title: '操作',
+      width: '180px',
+      align: 'right',
+      render: (row) => (
+        <div className="flex items-center justify-end gap-1">
+          <button
+            onClick={() => handleView(row)}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-brand-text-muted hover:bg-sky-50 hover:text-sky-600 transition-colors"
+            title="查看详情"
+          >
+            <Eye className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => handleEdit(row)}
+            disabled={row.status === 'completed' || row.status === 'cancelled'}
+            className={cn(
+              'w-8 h-8 rounded-lg flex items-center justify-center transition-colors',
+              row.status === 'completed' || row.status === 'cancelled'
+                ? 'text-gray-300 cursor-not-allowed'
+                : 'text-brand-text-muted hover:bg-amber-50 hover:text-amber-600',
+            )}
+            title="修改预约"
+          >
+            <Edit2 className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => handleCancel(row)}
+            disabled={row.status === 'completed' || row.status === 'cancelled'}
+            className={cn(
+              'w-8 h-8 rounded-lg flex items-center justify-center transition-colors',
+              row.status === 'completed' || row.status === 'cancelled'
+                ? 'text-gray-300 cursor-not-allowed'
+                : 'text-brand-text-muted hover:bg-rose-50 hover:text-rose-600',
+            )}
+            title="取消预约"
+          >
+            <Ban className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => {
+              toast.success('拨打中', `正在呼叫 ${row.customer.phone}`);
+            }}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-brand-text-muted hover:bg-emerald-50 hover:text-emerald-600 transition-colors"
+            title="联系客户"
+          >
+            <Phone className="w-4 h-4" />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="page-container max-w-full">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title flex items-center gap-3">
+            <ClipboardList className="w-8 h-8 text-brand-primary" />
+            预约列表
+          </h1>
+          <p className="page-subtitle">
+            管理所有试穿与租赁预约，支持搜索筛选、状态追踪与批量操作
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={handleExport}
+            className="btn-secondary inline-flex items-center gap-2"
+          >
+            <Download className="w-4 h-4" />
+            导出
+          </button>
+          <button
+            onClick={() => navigate('/appointments/new')}
+            className="btn-primary inline-flex items-center gap-2"
+          >
+            <Plus className="w-4 h-4" />
+            新增预约
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        {statsCards.map((stat, idx) => {
+          const Icon = stat.icon;
+          return (
+            <div key={idx} className="card p-5 relative overflow-hidden animate-slide-up" style={{ animationDelay: `${idx * 50}ms` }}>
+              <div className={cn(
+                'absolute -top-6 -right-6 w-20 h-20 rounded-full opacity-10 bg-gradient-to-br',
+                stat.color,
+              )} />
+              <div className="flex items-start justify-between">
+                <div>
+                  <div className="text-sm text-brand-text-muted mb-1">{stat.label}</div>
+                  <div className="font-serif text-2xl font-bold text-brand-text">
+                    {stat.value}
+                  </div>
+                  <div className="text-xs text-brand-text-muted mt-1">{stat.sub}</div>
+                </div>
+                <div className={cn(
+                  'w-11 h-11 rounded-xl bg-gradient-to-br flex items-center justify-center shadow-card',
+                  stat.color,
+                )}>
+                  <Icon className="w-5 h-5 text-white" />
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="card p-5 mb-6 animate-slide-up">
+        <div className="flex items-center gap-2 text-brand-primary font-medium mb-4">
+          <Filter className="w-4 h-4" />
+          筛选条件
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4">
+          <div className="lg:col-span-2">
+            <label className="text-field-label">客户搜索</label>
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <input
+                type="text"
+                placeholder="新人名 / 联系电话 / 订单号"
+                className="input-field pl-10"
+                value={keyword}
+                onChange={(e) => {
+                  setKeyword(e.target.value);
+                  setCurrentPage(1);
+                }}
+              />
+            </div>
+          </div>
+          <div>
+            <label className="text-field-label">预约类型</label>
+            <select
+              className="select-field"
+              value={typeFilter}
+              onChange={(e) => {
+                setTypeFilter(e.target.value as TypeFilter);
+                setCurrentPage(1);
+              }}
+            >
+              <option value="">全部类型</option>
+              <option value="fitting">试穿预约</option>
+              <option value="rental">租赁订单</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-field-label">预约状态</label>
+            <select
+              className="select-field"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as StatusFilter);
+                setCurrentPage(1);
+              }}
+            >
+              <option value="">全部状态</option>
+              <option value="pending">待确认</option>
+              <option value="confirmed">已确认</option>
+              <option value="completed">已完成</option>
+              <option value="cancelled">已取消</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-field-label">开始日期</label>
+            <input
+              type="date"
+              className="input-field"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setCurrentPage(1);
+              }}
+            />
+          </div>
+          <div>
+            <label className="text-field-label">结束日期</label>
+            <input
+              type="date"
+              className="input-field"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setCurrentPage(1);
+              }}
+            />
+          </div>
+        </div>
+        <div className="flex items-center justify-end gap-3 mt-4 pt-4 border-t border-rose-50">
+          <button
+            className="btn-ghost inline-flex items-center gap-2"
+            onClick={resetFilters}
+          >
+            <RefreshCw className="w-4 h-4" />
+            重置筛选
+          </button>
+          <div className="text-sm text-brand-text-muted">
+            匹配 <span className="font-semibold text-brand-primary">{filteredAppointments.length}</span> 条记录
+          </div>
+        </div>
+      </div>
+
+      <div className="table-container animate-slide-up">
+        <DataTable
+          columns={columns as unknown as Column<Record<string, unknown>>[]}
+          data={filteredAppointments as unknown as Record<string, unknown>[]}
+          keyField="id"
+          pagination
+          pageSize={pageSize}
+          pageSizeOptions={[10, 20, 50, 100]}
+          striped
+          hoverable
+          emptyTitle="暂无预约记录"
+          emptyDescription="尝试调整筛选条件或点击右上角「新增预约」创建新预约"
+          emptyType="search"
+          onRowClick={(row) => handleView(row as unknown as Appointment)}
+        />
+      </div>
+
+      <div className="hidden">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-4 border-t border-rose-50">
+          <div className="flex items-center gap-4 text-sm text-brand-text-muted">
+            <span>
+              共 <span className="font-semibold text-brand-text">{filteredAppointments.length}</span>{' '}
+              条记录
+            </span>
+            <div className="flex items-center gap-2">
+              <span>每页</span>
+              <select
+                className="select-field py-1.5 px-3 text-sm min-w-[80px]"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
+              >
+                {[10, 20, 50, 100].map((size) => (
+                  <option key={size} value={size}>
+                    {size} 条
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              className="p-2 rounded-lg hover:bg-rose-50 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+              onClick={() => setCurrentPage(1)}
+              disabled={currentPage === 1}
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
+            <button
+              className="p-2 rounded-lg hover:bg-rose-50 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={currentPage === 1}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            {getPageNumbers().map((page, idx) =>
+              typeof page === 'number' ? (
+                <button
+                  key={idx}
+                  className={cn(
+                    'min-w-[36px] h-9 rounded-lg text-sm font-medium transition-all',
+                    currentPage === page
+                      ? 'bg-brand-gradient text-white shadow-card'
+                      : 'hover:bg-rose-50 text-brand-text-muted',
+                  )}
+                  onClick={() => setCurrentPage(page)}
+                >
+                  {page}
+                </button>
+              ) : (
+                <span key={idx} className="px-2 text-brand-text-muted">
+                  {page}
+                </span>
+              ),
+            )}
+
+            <button
+              className="p-2 rounded-lg hover:bg-rose-50 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              disabled={currentPage === totalPages}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              className="p-2 rounded-lg hover:bg-rose-50 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+              onClick={() => setCurrentPage(totalPages)}
+              disabled={currentPage === totalPages}
+            >
+              <ChevronsRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
