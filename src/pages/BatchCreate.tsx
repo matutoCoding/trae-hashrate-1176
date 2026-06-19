@@ -21,6 +21,9 @@ import {
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import { Link, useNavigate } from 'react-router-dom';
+import useStore from '@/store/useStore';
+import { useToast } from '@/hooks/useToast';
+import type { QualityCheckItem } from '../../shared/types';
 
 const sizeOptions = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL', '定制'];
 
@@ -60,8 +63,11 @@ function generateBatchNo() {
 
 export default function BatchCreate() {
   const navigate = useNavigate();
+  const { createBatch } = useStore();
+  const toast = useToast();
   const [currentStep, setCurrentStep] = useState(1);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const [batchNo, setBatchNo] = useState(generateBatchNo());
   const [style, setStyle] = useState('');
@@ -155,9 +161,89 @@ export default function BatchCreate() {
     },
   ];
 
-  const handleSubmit = () => {
-    alert('批次入库成功！');
-    navigate('/batch');
+  const handleSubmit = async () => {
+    if (!batchNo.trim()) {
+      toast.error('校验失败', '批号不能为空');
+      return;
+    }
+    if (!style.trim()) {
+      toast.error('校验失败', '款式名称不能为空');
+      return;
+    }
+    if (!supplier.trim()) {
+      toast.error('校验失败', '请选择供应商');
+      return;
+    }
+    if (!dayjs(expiryDate).isAfter(dayjs(inboundDate))) {
+      toast.error('校验失败', '效期必须晚于入库日期');
+      return;
+    }
+    if (passedCount <= 0) {
+      toast.error('校验失败', '合格数量必须大于 0');
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+
+      const images = uploadedImages.map((img) => img.url);
+
+      const defectRemarks = qualityItems
+        .filter((item) => item.result === 'fail' && item.remark.trim())
+        .map((item) => `${item.name}: ${item.remark}`)
+        .join('; ');
+
+      const qualityCheckItems: QualityCheckItem[] = [];
+      const sizeCycle = [...selectedSizes];
+      for (let i = 0; i < passedCount; i++) {
+        const size = sizeCycle[i % sizeCycle.length] || sizeCycle[0] || 'M';
+        qualityCheckItems.push({
+          rfid: '',
+          size,
+          passed: true,
+          defect: undefined,
+        });
+      }
+      for (let i = 0; i < failedCount; i++) {
+        const size = sizeCycle[(passedCount + i) % sizeCycle.length] || sizeCycle[0] || 'M';
+        qualityCheckItems.push({
+          rfid: '',
+          size,
+          passed: false,
+          defect: defectRemarks || undefined,
+        });
+      }
+
+      const created = await createBatch({
+        batchNo,
+        style,
+        styleCode: styleNo,
+        supplier,
+        sizes: selectedSizes,
+        quantity,
+        qualityPassed: passedCount,
+        qualityFailed: failedCount,
+        expiryDate,
+        receivedDate: inboundDate,
+        remark,
+        images,
+        qualityCheckItems,
+      });
+
+      if (created) {
+        toast.success(
+          '批次创建成功',
+          `批号 ${created.batchNo} 已入库，共 ${created.qualityPassed} 件合格`,
+        );
+        navigate('/batches');
+      } else {
+        toast.error('创建失败', '服务器未返回创建结果');
+      }
+    } catch (e: any) {
+      toast.error('创建失败', e.message || '未知错误');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -165,7 +251,7 @@ export default function BatchCreate() {
       <div className="page-header">
         <div>
           <div className="flex items-center gap-3 mb-1">
-            <Link to="/batch" className="btn-ghost p-2 -ml-2">
+            <Link to="/batches" className="btn-ghost p-2 -ml-2">
               <ArrowLeft className="w-5 h-5" />
             </Link>
             <h1 className="page-title flex items-center gap-3">
@@ -386,7 +472,7 @@ export default function BatchCreate() {
           </div>
 
           <div className="flex justify-end gap-3 mt-8 pt-6 border-t border-rose-50">
-            <Link to="/batch" className="btn-ghost">
+            <Link to="/batches" className="btn-ghost">
               取消
             </Link>
             <button
@@ -740,9 +826,13 @@ export default function BatchCreate() {
               <ArrowLeft className="w-4 h-4" />
               返回修改
             </button>
-            <button className="btn-primary flex items-center gap-2" onClick={handleSubmit}>
+            <button
+              className="btn-primary flex items-center gap-2"
+              onClick={handleSubmit}
+              disabled={submitting}
+            >
               <Check className="w-4 h-4" />
-              确认入库
+              {submitting ? '提交中...' : '确认入库'}
             </button>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import dayjs from 'dayjs';
 import {
   ClipboardList,
@@ -21,14 +21,16 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  AlertTriangle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { mockAppointments } from '@/data/mockData';
 import type { Appointment } from '../../shared/types';
 import StatusBadge, { type AppointmentStatus } from '@/components/ui/StatusBadge';
 import { useToast } from '@/hooks/useToast';
 import { useNavigate } from 'react-router-dom';
 import DataTable, { type Column } from '@/components/ui/DataTable';
+import Modal from '@/components/ui/Modal';
+import useStore from '@/store/useStore';
 
 type TypeFilter = '' | 'fitting' | 'rental';
 type StatusFilter = '' | Appointment['status'];
@@ -36,6 +38,10 @@ type StatusFilter = '' | Appointment['status'];
 export default function AppointmentList() {
   const navigate = useNavigate();
   const toast = useToast();
+  const appointments = useStore((s) => s.appointments);
+  const loadAppointments = useStore((s) => s.loadAppointments);
+  const cancelAppointment = useStore((s) => s.cancelAppointment);
+
   const [keyword, setKeyword] = useState('');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('');
@@ -43,9 +49,16 @@ export default function AppointmentList() {
   const [dateTo, setDateTo] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<Appointment | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+
+  useEffect(() => {
+    loadAppointments();
+  }, [loadAppointments]);
 
   const filteredAppointments = useMemo(() => {
-    return mockAppointments.filter((apt) => {
+    return appointments.filter((apt) => {
       const searchLower = keyword.toLowerCase().trim();
       const matchKeyword =
         searchLower === '' ||
@@ -64,7 +77,7 @@ export default function AppointmentList() {
       }
       return matchKeyword && matchType && matchStatus && matchDate;
     });
-  }, [keyword, typeFilter, statusFilter, dateFrom, dateTo]);
+  }, [appointments, keyword, typeFilter, statusFilter, dateFrom, dateTo]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAppointments.length / pageSize));
 
@@ -91,15 +104,35 @@ export default function AppointmentList() {
     setCurrentPage(1);
   };
 
-  const handleCancel = (apt: Appointment) => {
+  const openCancelModal = (apt: Appointment) => {
     if (apt.status === 'completed' || apt.status === 'cancelled') {
       toast.warning('操作无效', '该预约状态无法取消');
       return;
     }
-    toast.success(
-      '取消预约',
-      `${apt.customer.brideName} & ${apt.customer.groomName} 的预约已提交取消申请`,
-    );
+    setCancelTarget(apt);
+    setCancelModalOpen(true);
+  };
+
+  const confirmCancel = async () => {
+    if (!cancelTarget) return;
+    try {
+      setCancelling(true);
+      const result = await cancelAppointment(cancelTarget.id);
+      if (result) {
+        toast.success(
+          '取消成功',
+          `订单 ${cancelTarget.orderNo} 已取消，礼服档期已释放`,
+        );
+      } else {
+        toast.error('取消失败', '请稍后重试');
+      }
+    } catch (e) {
+      toast.error('取消失败', (e as Error).message || '请稍后重试');
+    } finally {
+      setCancelling(false);
+      setCancelModalOpen(false);
+      setCancelTarget(null);
+    }
   };
 
   const handleView = (apt: Appointment) => {
@@ -107,6 +140,10 @@ export default function AppointmentList() {
   };
 
   const handleEdit = (apt: Appointment) => {
+    if (apt.status === 'completed' || apt.status === 'cancelled') {
+      toast.warning('操作无效', '该预约状态无法修改');
+      return;
+    }
     toast.info('修改预约', `正在打开预约 ${apt.orderNo} 的编辑页面`);
   };
 
@@ -132,11 +169,11 @@ export default function AppointmentList() {
   };
 
   const statsCards = useMemo(() => {
-    const today = dayjs('2025-06-20');
-    const todayList = mockAppointments.filter((a) => dayjs(a.startTime).isSame(today, 'day'));
-    const pending = mockAppointments.filter((a) => a.status === 'pending');
-    const confirmed = mockAppointments.filter((a) => a.status === 'confirmed');
-    const thisMonthRevenue = mockAppointments
+    const today = dayjs();
+    const todayList = appointments.filter((a) => dayjs(a.startTime).isSame(today, 'day'));
+    const pending = appointments.filter((a) => a.status === 'pending');
+    const confirmed = appointments.filter((a) => a.status === 'confirmed');
+    const thisMonthRevenue = appointments
       .filter((a) => a.type === 'rental' && dayjs(a.startTime).isSame(today, 'month'))
       .reduce((sum, a) => sum + a.deposit, 0);
     return [
@@ -145,7 +182,7 @@ export default function AppointmentList() {
       { label: '已确认', value: confirmed.length, color: 'from-sky-500 to-sky-400', icon: PartyPopper, sub: `其中本周 ${confirmed.filter((c) => dayjs(c.startTime).diff(today, 'day') <= 7).length}` },
       { label: '本月预约收入', value: `¥${thisMonthRevenue.toLocaleString()}`, color: 'from-emerald-500 to-emerald-400', icon: FileText, sub: '仅计算已确认订单押金' },
     ];
-  }, []);
+  }, [appointments]);
 
   const columns: Column<Appointment>[] = [
     {
@@ -163,7 +200,10 @@ export default function AppointmentList() {
       sortable: false,
       width: '220px',
       render: (row) => (
-        <div className="flex items-center gap-3">
+        <div className={cn(
+          'flex items-center gap-3',
+          row.status === 'cancelled' && 'opacity-50',
+        )}>
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-100 to-gold-100 flex items-center justify-center shrink-0 shadow-sm">
             <User className="w-5 h-5 text-brand-primary" />
           </div>
@@ -246,6 +286,7 @@ export default function AppointmentList() {
           <div className={cn(
             'font-semibold',
             row.deposit > 0 ? 'text-brand-primary' : 'text-brand-text-muted',
+            row.status === 'cancelled' && 'line-through opacity-50',
           )}>
             {row.deposit > 0 ? `¥${row.deposit.toLocaleString()}` : '-'}
           </div>
@@ -299,7 +340,7 @@ export default function AppointmentList() {
             <Edit2 className="w-4 h-4" />
           </button>
           <button
-            onClick={() => handleCancel(row)}
+            onClick={() => openCancelModal(row)}
             disabled={row.status === 'completed' || row.status === 'cancelled'}
             className={cn(
               'w-8 h-8 rounded-lg flex items-center justify-center transition-colors',
@@ -346,7 +387,7 @@ export default function AppointmentList() {
             导出
           </button>
           <button
-            onClick={() => navigate('/appointments/new')}
+            onClick={() => navigate('/schedule/appointments/new')}
             className="btn-primary inline-flex items-center gap-2"
           >
             <Plus className="w-4 h-4" />
@@ -574,6 +615,87 @@ export default function AppointmentList() {
           </div>
         </div>
       </div>
+
+      <Modal
+        open={cancelModalOpen}
+        onClose={() => !cancelling && setCancelModalOpen(false)}
+        title="确认取消预约"
+        description={cancelTarget ? `即将取消订单 ${cancelTarget.orderNo}，取消后礼服档期将被释放` : ''}
+        size="md"
+        closeOnOverlayClick={!cancelling}
+        showCloseButton={!cancelling}
+        footer={
+          <>
+            <button
+              onClick={() => setCancelModalOpen(false)}
+              disabled={cancelling}
+              className="btn-secondary"
+            >
+              再想想
+            </button>
+            <button
+              onClick={confirmCancel}
+              disabled={cancelling}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-br from-rose-500 to-rose-400 text-white font-medium shadow-card hover:shadow-card-hover transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {cancelling ? (
+                <div className="w-4 h-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
+              ) : (
+                <AlertTriangle className="w-4 h-4" />
+              )}
+              {cancelling ? '取消中...' : '确认取消'}
+            </button>
+          </>
+        }
+      >
+        {cancelTarget && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-rose-50 border border-rose-100">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-xl bg-rose-100 flex items-center justify-center shrink-0">
+                  <User className="w-6 h-6 text-rose-600" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-medium text-brand-text">
+                    {cancelTarget.customer.brideName} & {cancelTarget.customer.groomName}
+                  </div>
+                  <div className="text-xs text-brand-text-muted mt-0.5">
+                    {cancelTarget.customer.phone}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div className="p-3 rounded-xl bg-gray-50">
+                <div className="text-xs text-brand-text-muted mb-1">预约类型</div>
+                <div className="font-medium text-brand-text">
+                  {cancelTarget.type === 'fitting' ? '试穿预约' : '租赁订单'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-gray-50">
+                <div className="text-xs text-brand-text-muted mb-1">礼服件数</div>
+                <div className="font-medium text-brand-text">
+                  {cancelTarget.dressItems.length} 件
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-gray-50 col-span-2">
+                <div className="text-xs text-brand-text-muted mb-1">时间段</div>
+                <div className="font-medium text-brand-text">
+                  {dayjs(cancelTarget.startTime).format('YYYY-MM-DD HH:mm')} ~{' '}
+                  {dayjs(cancelTarget.endTime).format('YYYY-MM-DD HH:mm')}
+                </div>
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-100 text-xs text-amber-700 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-medium mb-0.5">取消说明</div>
+                <div>取消后该订单将标记为已取消状态，礼服档期将自动释放可供其他客户预约。押金退款操作请在线下完成。</div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import {
   ListTodo,
   Search,
@@ -15,87 +15,10 @@ import {
 } from "lucide-react";
 import dayjs from "dayjs";
 import { useNavigate } from "react-router-dom";
+import { useStore } from "@/store/useStore";
+import type { Recall } from "../../shared/types";
 
-type OverallStatus = "in_progress" | "completed";
-
-interface RecallItem {
-  id: string;
-  recallId: string;
-  batchNo: string;
-  reason: string;
-  createdAt: string;
-  status: OverallStatus;
-  affectedCount: number;
-  progress: {
-    notified: number;
-    confirmed: number;
-    returned: number;
-    processed: number;
-  };
-}
-
-const mockRecalls: RecallItem[] = [
-  {
-    id: "1",
-    recallId: "RC20260618001",
-    batchNo: "WL2026-0615-A003",
-    reason: "面料色牢度检测不合格，可能存在掉色风险，为保障客户体验发起紧急召回",
-    createdAt: "2026-06-18 10:30:00",
-    status: "in_progress",
-    affectedCount: 12,
-    progress: { notified: 12, confirmed: 8, returned: 4, processed: 1 },
-  },
-  {
-    id: "2",
-    recallId: "RC20260615002",
-    batchNo: "WL2026-0610-B007",
-    reason: "刺绣工艺存在瑕疵，部分线迹不牢固，需返厂修复后重新上架",
-    createdAt: "2026-06-15 14:22:00",
-    status: "in_progress",
-    affectedCount: 8,
-    progress: { notified: 8, confirmed: 6, returned: 6, processed: 3 },
-  },
-  {
-    id: "3",
-    recallId: "RC20260610003",
-    batchNo: "WL2026-0601-C012",
-    reason: "尺寸版型与设计稿存在偏差，腰围普遍偏小2-3cm，已通知客户可更换",
-    createdAt: "2026-06-10 09:15:00",
-    status: "completed",
-    affectedCount: 15,
-    progress: { notified: 15, confirmed: 15, returned: 15, processed: 15 },
-  },
-  {
-    id: "4",
-    recallId: "RC20260605004",
-    batchNo: "WL2026-0528-D021",
-    reason: "拉链配件质量问题，部分拉链顺滑度不达标，已更换进口YKK拉链",
-    createdAt: "2026-06-05 16:45:00",
-    status: "completed",
-    affectedCount: 6,
-    progress: { notified: 6, confirmed: 6, returned: 6, processed: 6 },
-  },
-  {
-    id: "5",
-    recallId: "RC20260602005",
-    batchNo: "WL2026-0525-E009",
-    reason: "配饰水钻牢固度抽检不合格，部分水钻存在脱落隐患，已重新加固",
-    createdAt: "2026-06-02 11:08:00",
-    status: "in_progress",
-    affectedCount: 10,
-    progress: { notified: 10, confirmed: 5, returned: 2, processed: 0 },
-  },
-  {
-    id: "6",
-    recallId: "RC20260528006",
-    batchNo: "WL2026-0520-F016",
-    reason: "衬里材质与描述不符，客户反馈穿着不适感，已更换为真丝衬里",
-    createdAt: "2026-05-28 13:30:00",
-    status: "in_progress",
-    affectedCount: 20,
-    progress: { notified: 20, confirmed: 18, returned: 12, processed: 8 },
-  },
-];
+type OverallStatus = "all" | "in_progress" | "completed";
 
 const statusOptions = [
   { value: "all", label: "全部状态" },
@@ -110,34 +33,46 @@ const steps = [
   { key: "processed", label: "已处理", icon: Sparkles },
 ] as const;
 
+const mapOverallStatus = (status: Recall["status"]): "in_progress" | "completed" => {
+  if (status === "completed") return "completed";
+  return "in_progress";
+};
+
 export default function RecallList() {
   const navigate = useNavigate();
+  const { recalls, loadRecalls, loading } = useStore();
   const [searchText, setSearchText] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<OverallStatus>("all");
+
+  useEffect(() => {
+    loadRecalls();
+  }, [loadRecalls]);
 
   const filteredRecalls = useMemo(() => {
-    return mockRecalls.filter((r) => {
+    return recalls.filter((r) => {
       const matchSearch =
-        r.recallId.toLowerCase().includes(searchText.toLowerCase()) ||
+        r.id.toLowerCase().includes(searchText.toLowerCase()) ||
         r.batchNo.toLowerCase().includes(searchText.toLowerCase()) ||
         r.reason.toLowerCase().includes(searchText.toLowerCase());
+      const rStatus = mapOverallStatus(r.status);
       const matchStatus =
-        statusFilter === "all" || r.status === statusFilter;
+        statusFilter === "all" || rStatus === statusFilter;
       return matchSearch && matchStatus;
     });
-  }, [searchText, statusFilter]);
+  }, [searchText, statusFilter, recalls]);
 
   const stats = useMemo(() => {
-    const total = mockRecalls.length;
-    const inProgress = mockRecalls.filter((r) => r.status === "in_progress").length;
-    const completed = mockRecalls.filter((r) => r.status === "completed").length;
-    const totalAffected = mockRecalls.reduce((sum, r) => sum + r.affectedCount, 0);
+    const total = recalls.length;
+    const inProgress = recalls.filter((r) => mapOverallStatus(r.status) === "in_progress").length;
+    const completed = recalls.filter((r) => mapOverallStatus(r.status) === "completed").length;
+    const totalAffected = recalls.reduce((sum, r) => sum + r.progress.total, 0);
     return { total, inProgress, completed, totalAffected };
-  }, []);
+  }, [recalls]);
 
-  const renderProgressBar = (item: RecallItem) => {
+  const renderProgressBar = (item: Recall) => {
+    const affectedCount = item.progress.total;
     const percentages = steps.map((step) =>
-      Math.round((item.progress[step.key] / item.affectedCount) * 100)
+      Math.round((item.progress[step.key] / affectedCount) * 100)
     );
 
     return (
@@ -172,7 +107,7 @@ export default function RecallList() {
         <div className="grid grid-cols-4 gap-1">
           {steps.map((step) => {
             const count = item.progress[step.key];
-            const pct = Math.round((count / item.affectedCount) * 100);
+            const pct = Math.round((count / affectedCount) * 100);
             const Icon = step.icon;
             return (
               <div key={step.key} className="flex flex-col items-center gap-0.5">
@@ -189,7 +124,7 @@ export default function RecallList() {
                       : "text-gray-400"
                   }`}
                 >
-                  {count}/{item.affectedCount}
+                  {count}/{affectedCount}
                 </span>
               </div>
             );
@@ -213,7 +148,7 @@ export default function RecallList() {
             </p>
           </div>
           <button
-            onClick={() => navigate("/recall/search")}
+            onClick={() => navigate("/recalls/search")}
             className="btn-primary flex items-center gap-2"
           >
             <Plus className="w-4 h-4" />
@@ -295,7 +230,7 @@ export default function RecallList() {
                 <Filter className="w-5 h-5 text-brand-text-muted" />
                 <select
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => setStatusFilter(e.target.value as OverallStatus)}
                   className="select-field min-w-[140px]"
                 >
                   {statusOptions.map((opt) => (
@@ -305,6 +240,13 @@ export default function RecallList() {
                   ))}
                 </select>
               </div>
+              <button
+                onClick={() => loadRecalls()}
+                className="btn-ghost flex items-center gap-2 py-2 px-3"
+                title="刷新"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading.recalls ? "animate-spin" : ""}`} />
+              </button>
             </div>
           </div>
         </div>
@@ -324,90 +266,100 @@ export default function RecallList() {
                 </tr>
               </thead>
               <tbody>
-                {filteredRecalls.map((item) => (
-                  <tr key={item.id} className="table-tr">
-                    <td className="table-td">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-sm font-semibold text-brand-primary">
-                          {item.recallId}
-                        </span>
-                        <span
-                          className={`badge ${
-                            item.status === "completed"
-                              ? "badge-success"
-                              : "badge-info"
-                          }`}
-                        >
-                          {item.status === "completed" ? "已完成" : "进行中"}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="table-td">
-                      <span className="font-mono text-xs bg-gold-50 text-gold-700 px-2 py-1 rounded">
-                        {item.batchNo}
-                      </span>
-                    </td>
-                    <td className="table-td max-w-xs">
-                      <div
-                        className="text-sm truncate"
-                        title={item.reason}
-                      >
-                        {item.reason}
-                      </div>
-                    </td>
-                    <td className="table-td">
-                      <div className="flex items-center gap-2 text-sm">
-                        <Clock className="w-4 h-4 text-brand-text-muted" />
-                        <span>
-                          {dayjs(item.createdAt).format("YYYY-MM-DD HH:mm")}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="table-td py-4">{renderProgressBar(item)}</td>
-                    <td className="table-td text-center">
-                      <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-rose-100 text-brand-primary font-semibold">
-                        {item.affectedCount}
-                      </span>
-                    </td>
-                    <td className="table-td text-center">
-                      <div className="flex items-center justify-center gap-2">
-                        <button
-                          onClick={() => navigate(`/recall/detail/${item.id}`)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium
-                                   bg-rose-50 text-brand-primary hover:bg-rose-100 transition-colors"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          详情
-                        </button>
-                        <button
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium
-                                   bg-gold-50 text-gold-700 hover:bg-gold-100 transition-colors"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          更新
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {filteredRecalls.length === 0 && (
+                {loading.recalls && filteredRecalls.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-16 text-center">
                       <div className="flex flex-col items-center gap-3 text-brand-text-muted">
-                        <Search className="w-12 h-12 text-gray-300" />
-                        <p>暂无匹配的召回记录</p>
-                        <button
-                          onClick={() => {
-                            setSearchText("");
-                            setStatusFilter("all");
-                          }}
-                          className="text-brand-primary hover:underline text-sm"
-                        >
-                          清除筛选条件
-                        </button>
+                        <div className="w-8 h-8 border-2 border-rose-200 border-t-brand-primary rounded-full animate-spin" />
+                        <p>加载中...</p>
                       </div>
                     </td>
                   </tr>
+                ) : (
+                  <>
+                    {filteredRecalls.map((item) => {
+                      const displayStatus = mapOverallStatus(item.status);
+                      return (
+                        <tr key={item.id} className="table-tr">
+                          <td className="table-td">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-sm font-semibold text-brand-primary">
+                                {item.id}
+                              </span>
+                              <span
+                                className={`badge ${
+                                  displayStatus === "completed"
+                                    ? "badge-success"
+                                    : "badge-info"
+                                }`}
+                              >
+                                {displayStatus === "completed" ? "已完成" : "进行中"}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="table-td">
+                            <span className="font-mono text-xs bg-gold-50 text-gold-700 px-2 py-1 rounded">
+                              {item.batchNo}
+                            </span>
+                          </td>
+                          <td className="table-td max-w-xs">
+                            <div
+                              className="text-sm truncate"
+                              title={item.reason}
+                            >
+                              {item.reason}
+                            </div>
+                          </td>
+                          <td className="table-td">
+                            <div className="flex items-center gap-2 text-sm">
+                              <Clock className="w-4 h-4 text-brand-text-muted" />
+                              <span>
+                                {dayjs(item.createdAt).format("YYYY-MM-DD HH:mm")}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="table-td py-4">{renderProgressBar(item)}</td>
+                          <td className="table-td text-center">
+                            <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-rose-100 text-brand-primary font-semibold">
+                              {item.progress.total}
+                            </span>
+                          </td>
+                          <td className="table-td text-center">
+                            <div className="flex items-center justify-center gap-2">
+                              <button
+                                onClick={() => navigate(`/recalls/${item.id}`)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium
+                                         bg-rose-50 text-brand-primary hover:bg-rose-100 transition-colors"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                详情
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredRecalls.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-16 text-center">
+                          <div className="flex flex-col items-center gap-3 text-brand-text-muted">
+                            <Search className="w-12 h-12 text-gray-300" />
+                            <p>暂无匹配的召回记录</p>
+                            <button
+                              onClick={() => {
+                                setSearchText("");
+                                setStatusFilter("all");
+                              }}
+                              className="text-brand-primary hover:underline text-sm"
+                            >
+                              清除筛选条件
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </>
                 )}
               </tbody>
             </table>

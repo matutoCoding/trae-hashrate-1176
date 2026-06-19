@@ -27,14 +27,13 @@ import {
   ArrowLeft,
   Search,
   Filter,
-  Image as ImageIcon,
   Ruler,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { mockBatches, mockOccupancies, mockCustomers } from '@/data/mockData';
 import type { DressBatch, BatchItem, Customer } from '../../shared/types';
 import { useToast } from '@/hooks/useToast';
 import { useNavigate } from 'react-router-dom';
+import useStore from '@/store/useStore';
 
 dayjs.extend(isSameOrAfter);
 dayjs.extend(isSameOrBefore);
@@ -54,6 +53,10 @@ interface SelectedDress {
   item: BatchItem;
   batch: DressBatch;
   price: number;
+  itemId: string;
+  rfid: string;
+  style: string;
+  size: string;
 }
 
 interface MergeHint {
@@ -82,6 +85,14 @@ const DRESS_PRICE_MAP: Record<string, number> = {
 export default function AppointmentCreate() {
   const navigate = useNavigate();
   const toast = useToast();
+  const batches = useStore((s) => s.batches);
+  const customers = useStore((s) => s.customers);
+  const occupancies = useStore((s) => s.occupancies);
+  const loadBatches = useStore((s) => s.loadBatches);
+  const loadCustomers = useStore((s) => s.loadCustomers);
+  const createAppointment = useStore((s) => s.createAppointment);
+  const createCustomer = useStore((s) => s.createCustomer);
+
   const [customer, setCustomer] = useState<CustomerForm>({
     groomName: '',
     brideName: '',
@@ -103,9 +114,14 @@ export default function AppointmentCreate() {
   const [mergeHints, setMergeHints] = useState<MergeHint[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    loadBatches();
+    loadCustomers();
+  }, [loadBatches, loadCustomers]);
+
   const allAvailableItems = useMemo(() => {
     const items: (BatchItem & { batch: DressBatch })[] = [];
-    mockBatches.forEach((batch) => {
+    batches.forEach((batch) => {
       batch.items.forEach((item) => {
         if (item.status === 'available' || item.status === 'reserved') {
           items.push({ ...item, batch });
@@ -113,7 +129,7 @@ export default function AppointmentCreate() {
       });
     });
     return items;
-  }, []);
+  }, [batches]);
 
   const filteredItems = useMemo(() => {
     return allAvailableItems.filter((item) => {
@@ -153,7 +169,18 @@ export default function AppointmentCreate() {
         toast.warning('选择限制', '试穿预约最多选择 6 件礼服');
         return;
       }
-      setSelectedDresses((prev) => [...prev, { item, batch: item.batch, price }]);
+      setSelectedDresses((prev) => [
+        ...prev,
+        {
+          item,
+          batch: item.batch,
+          price,
+          itemId: item.id,
+          rfid: item.rfid,
+          style: item.batch.style,
+          size: item.size,
+        },
+      ]);
     }
   };
 
@@ -171,7 +198,7 @@ export default function AppointmentCreate() {
     const rangeEnd = dayjs(`${endDate}T${endTime}`);
 
     selectedDresses.forEach((sd) => {
-      const adjacentOcc = mockOccupancies.find((occ) => {
+      const adjacentOcc = occupancies.find((occ) => {
         if (occ.itemId !== sd.item.id || occ.status !== 'active') return false;
         const occStart = dayjs(occ.startTime);
         const occEnd = dayjs(occ.endTime);
@@ -203,7 +230,7 @@ export default function AppointmentCreate() {
       }
     });
     setMergeHints(hints);
-  }, [startDate, endDate, startTime, endTime, selectedDresses]);
+  }, [startDate, endDate, startTime, endTime, selectedDresses, occupancies]);
 
   const totalPrice = useMemo(() => {
     return selectedDresses.reduce((sum, d) => sum + d.price, 0);
@@ -228,7 +255,22 @@ export default function AppointmentCreate() {
     );
   };
 
-  const handleSubmit = () => {
+  const matchingCustomers = useMemo(() => {
+    if (!customer.phone && !customer.brideName && !customer.groomName) return [];
+    return customers.filter((c) => {
+      const matchPhone = customer.phone && c.phone.includes(customer.phone);
+      const matchBride = customer.brideName && c.brideName.includes(customer.brideName);
+      const matchGroom = customer.groomName && c.groomName.includes(customer.groomName);
+      return matchPhone || matchBride || matchGroom;
+    }).slice(0, 5);
+  }, [customer, customers]);
+
+  const totalDays = useMemo(() => {
+    if (!startDate || !endDate) return 0;
+    return dayjs(endDate).diff(dayjs(startDate), 'day') + 1;
+  }, [startDate, endDate]);
+
+  const handleSubmit = async () => {
     if (!customer.brideName && !customer.groomName) {
       toast.error('信息不完整', '请填写新人姓名');
       return;
@@ -237,42 +279,82 @@ export default function AppointmentCreate() {
       toast.error('信息不完整', '请填写联系电话');
       return;
     }
-    if (aptType === 'rental' && selectedDresses.length === 0) {
-      toast.warning('未选礼服', '租赁预约请至少选择 1 件礼服');
-      return;
-    }
     if (!startDate || !endDate) {
       toast.error('信息不完整', '请选择预约时间段');
       return;
     }
-    setSubmitting(true);
-    setTimeout(() => {
+    if (aptType === 'rental' && selectedDresses.length === 0) {
+      toast.error('信息不完整', '租赁预约请至少选择 1 件礼服');
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+
+      let finalCustomerId = selectedCustomerId;
+      let finalCustomerData = {
+        ...customer,
+        id: selectedCustomerId,
+      };
+
+      if (!selectedCustomerId) {
+        const newCustomer = await createCustomer({
+          groomName: customer.groomName,
+          brideName: customer.brideName,
+          phone: customer.phone,
+          weddingDate: customer.weddingDate,
+          address: customer.address,
+        });
+        if (!newCustomer) {
+          toast.error('提交失败', '客户信息保存失败，请稍后重试');
+          return;
+        }
+        finalCustomerId = newCustomer.id;
+        finalCustomerData = {
+          ...customer,
+          id: newCustomer.id,
+        };
+      }
+
+      const depositAmount = Number(deposit) || 0;
+      const startDateTime = dayjs(startDate).hour(Number(startTime.split(':')[0])).minute(Number(startTime.split(':')[1])).toISOString();
+      const endDateTime = dayjs(endDate).hour(Number(endTime.split(':')[0])).minute(Number(endTime.split(':')[1])).toISOString();
+
+      const appointmentData = {
+        type: aptType,
+        customerId: finalCustomerId,
+        customer: finalCustomerData,
+        dressItems: selectedDresses.map((d) => ({
+          itemId: d.itemId,
+          rfid: d.rfid,
+          style: d.style,
+          size: d.size,
+        })),
+        startTime: startDateTime,
+        endTime: endDateTime,
+        status: 'confirmed' as const,
+        deposit: depositAmount,
+        remark,
+        createOccupancy: aptType === 'rental',
+      };
+
+      const created = await createAppointment(appointmentData);
+
+      if (created) {
+        toast.success(
+          '预约创建成功',
+          `订单号 ${created.orderNo}；${aptType === 'rental' ? '礼服已锁定占用' : '试穿预约已排期'}`,
+        );
+        setTimeout(() => navigate('/schedule/appointments'), 800);
+      } else {
+        toast.error('提交失败', '预约创建失败，请稍后重试');
+      }
+    } catch (e) {
+      toast.error('提交失败', (e as Error).message || '档期可能存在冲突，请调整后重试');
+    } finally {
       setSubmitting(false);
-      const orderNo = aptType === 'rental'
-        ? `DD${dayjs().format('YYYYMMDDHHmm')}`
-        : `SF${dayjs().format('YYYYMMDDHHmm')}`;
-      toast.success(
-        '预约创建成功',
-        `订单号 ${orderNo}，${customer.brideName || customer.groomName}${aptType === 'fitting' ? '试穿' : '租赁'}预约已登记`,
-      );
-      setTimeout(() => navigate('/appointments'), 800);
-    }, 1200);
+    }
   };
-
-  const matchingCustomers = useMemo(() => {
-    if (!customer.phone && !customer.brideName && !customer.groomName) return [];
-    return mockCustomers.filter((c) => {
-      const matchPhone = customer.phone && c.phone.includes(customer.phone);
-      const matchBride = customer.brideName && c.brideName.includes(customer.brideName);
-      const matchGroom = customer.groomName && c.groomName.includes(customer.groomName);
-      return matchPhone || matchBride || matchGroom;
-    }).slice(0, 5);
-  }, [customer]);
-
-  const totalDays = useMemo(() => {
-    if (!startDate || !endDate) return 0;
-    return dayjs(endDate).diff(dayjs(startDate), 'day') + 1;
-  }, [startDate, endDate]);
 
   return (
     <div className="page-container max-w-full">
@@ -843,7 +925,7 @@ export default function AppointmentCreate() {
               <AlertCircle className="w-4 h-4 text-amber-500" />
               <span className="text-brand-text-muted">
                 提交后订单状态：
-                <span className="badge badge-warning ml-1">待确认</span>
+                <span className="badge badge-warning ml-1">已确认</span>
               </span>
             </div>
             <div className="text-brand-text-muted">

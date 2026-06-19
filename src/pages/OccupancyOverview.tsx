@@ -25,7 +25,7 @@ import {
 import { cn } from "@/lib/utils";
 import Modal from "@/components/ui/Modal";
 import { useToast } from "@/hooks/useToast";
-import { mockOccupancies, mockBatches } from "@/data/mockData";
+import { useStore } from "@/store/useStore";
 import type { OccupancyBlock } from "../../shared/types";
 
 const SPLIT_REASONS = [
@@ -69,10 +69,10 @@ interface DressRow {
   styleCode: string;
 }
 
-function buildDressRows(): DressRow[] {
+function buildDressRows(batches: ReturnType<typeof useStore.getState>["batches"]): DressRow[] {
   const rows: DressRow[] = [];
   const seen = new Set<string>();
-  for (const batch of mockBatches) {
+  for (const batch of batches) {
     for (const item of batch.items) {
       if (!seen.has(item.id)) {
         seen.add(item.id);
@@ -94,6 +94,16 @@ export default function OccupancyOverview() {
   const navigate = useNavigate();
   const toast = useToast();
 
+  const {
+    occupancies,
+    loadOccupancies,
+    batches,
+    loadBatches,
+    mergeOccupancies,
+    splitOccupancy,
+    loading,
+  } = useStore();
+
   const [filterBatchId, setFilterBatchId] = useState<string>("all");
   const [filterSize, setFilterSize] = useState<string>("all");
   const [filterStyle, setFilterStyle] = useState<string>("all");
@@ -104,8 +114,8 @@ export default function OccupancyOverview() {
     x: number;
     y: number;
   } | null>(null);
-  const [dateRangeStart] = useState(() => dayjs("2025-06-15"));
-  const [dateRangeEnd] = useState(() => dayjs("2025-07-10"));
+  const [dateRangeStart] = useState(() => dayjs("2025-05-15"));
+  const [dateRangeEnd] = useState(() => dayjs("2026-07-15"));
 
   const [splitModalOpen, setSplitModalOpen] = useState(false);
   const [splitTargetBlock, setSplitTargetBlock] = useState<OccupancyBlock | null>(null);
@@ -115,10 +125,17 @@ export default function OccupancyOverview() {
   const [splitRefund, setSplitRefund] = useState<string>("0");
 
   const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [submittingMerge, setSubmittingMerge] = useState(false);
+  const [mergeValidateError, setMergeValidateError] = useState<string | null>(null);
 
   const toastRef = useRef<HTMLDivElement>(null);
 
-  const dressRows = useMemo(() => buildDressRows(), []);
+  useEffect(() => {
+    loadOccupancies();
+    loadBatches();
+  }, [loadOccupancies, loadBatches]);
+
+  const dressRows = useMemo(() => buildDressRows(batches), [batches]);
   const allStyles = useMemo(() => {
     const set = new Set(dressRows.map((r) => r.style));
     return Array.from(set);
@@ -152,7 +169,7 @@ export default function OccupancyOverview() {
   const totalTimelineWidth = totalDays * dayWidthPx;
 
   function occupancyBlocksForItem(itemId: string): OccupancyBlock[] {
-    return mockOccupancies.filter((o) => o.itemId === itemId);
+    return occupancies.filter((o) => o.itemId === itemId);
   }
 
   function blockStyle(block: OccupancyBlock): React.CSSProperties {
@@ -171,12 +188,12 @@ export default function OccupancyOverview() {
   }
 
   function toggleSelect(id: string, event?: React.MouseEvent) {
-    const block = mockOccupancies.find((b) => b.id === id);
+    const block = occupancies.find((b) => b.id === id);
     if (!block) return;
 
     const next = new Set(selectedIds);
     if (event?.shiftKey && selectedIds.size > 0) {
-      const sameItemBlocks = mockOccupancies
+      const sameItemBlocks = occupancies
         .filter((b) => b.itemId === block.itemId)
         .sort((a, b) => dayjs(a.startTime).valueOf() - dayjs(b.startTime).valueOf());
       const firstSelected = Array.from(selectedIds)[0];
@@ -205,6 +222,55 @@ export default function OccupancyOverview() {
   }
 
   useEffect(() => {
+    if (selectedIds.size < 2) {
+      setMergeValidateError(null);
+      return;
+    }
+
+    const blocks = occupancies.filter((o) => selectedIds.has(o.id));
+    if (blocks.length < 2) {
+      setMergeValidateError(null);
+      return;
+    }
+
+    if (!blocks.every((b) => b.itemId === blocks[0].itemId)) {
+      setMergeValidateError("只能合并同一件礼服的档期（当前选了不同礼服）");
+      return;
+    }
+
+    if (!blocks.every((b) => b.customerId === blocks[0].customerId)) {
+      setMergeValidateError("只能合并同一对新人的订单（客户不一致）");
+      return;
+    }
+
+    if (!blocks.every((b) => b.status === "active")) {
+      setMergeValidateError("只能合并活跃状态（已完成/已取消的不可合并）");
+      return;
+    }
+
+    const sortedBlocks = [...blocks].sort(
+      (a, b) => dayjs(a.startTime).valueOf() - dayjs(b.startTime).valueOf()
+    );
+    for (let i = 1; i < sortedBlocks.length; i++) {
+      const prevEnd = dayjs(sortedBlocks[i - 1].endTime);
+      const currStart = dayjs(sortedBlocks[i].startTime);
+      if (currStart.isBefore(prevEnd)) {
+        setMergeValidateError(`存在时间重叠（第${i}与第${i + 1}段重叠，不能合并）`);
+        return;
+      }
+      const gapHours = currStart.diff(prevEnd, "hour", true);
+      if (gapHours > 24) {
+        setMergeValidateError(
+          `相隔过远（间隔 ${gapHours.toFixed(1)} 小时 > 允许24小时），不算相邻`
+        );
+        return;
+      }
+    }
+
+    setMergeValidateError(null);
+  }, [selectedIds, occupancies]);
+
+  useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (toastRef.current && !toastRef.current.contains(e.target as Node)) {
         setContextMenu(null);
@@ -215,10 +281,13 @@ export default function OccupancyOverview() {
   }, []);
 
   function openSplitModal(blockId: string) {
-    const block = mockOccupancies.find((b) => b.id === blockId);
+    const block = occupancies.find((b) => b.id === blockId);
     if (!block) return;
     setSplitTargetBlock(block);
-    const mid = dayjs(block.startTime).add(dayjs(block.endTime).diff(dayjs(block.startTime), "hour") / 2, "hour");
+    const mid = dayjs(block.startTime).add(
+      dayjs(block.endTime).diff(dayjs(block.startTime), "hour") / 2,
+      "hour"
+    );
     setSplitDate(mid.format("YYYY-MM-DD"));
     setSplitTime(mid.format("HH:00"));
     setSplitReason(SPLIT_REASONS[0]);
@@ -227,25 +296,13 @@ export default function OccupancyOverview() {
     setContextMenu(null);
   }
 
-  function canMergeSelected(): { ok: boolean; reason?: string } {
-    const blocks = Array.from(selectedIds).map((id) => mockOccupancies.find((b) => b.id === id)).filter(Boolean) as OccupancyBlock[];
-    if (blocks.length < 2) return { ok: false, reason: "请至少选择 2 个占用区间" };
-    const itemId = blocks[0].itemId;
-    if (!blocks.every((b) => b.itemId === itemId)) return { ok: false, reason: "只能合并同一件礼服的占用区间" };
-    const customerId = blocks[0].customerId;
-    if (!blocks.every((b) => b.customerId === customerId)) return { ok: false, reason: "只能合并同一客户的占用区间" };
-    const sorted = [...blocks].sort((a, b) => dayjs(a.startTime).valueOf() - dayjs(b.startTime).valueOf());
-    for (let i = 1; i < sorted.length; i++) {
-      const prevEnd = dayjs(sorted[i - 1].endTime);
-      const curStart = dayjs(sorted[i].startTime);
-      if (curStart.isBefore(prevEnd)) return { ok: false, reason: "选中区间存在时间重叠" };
-      const gapHours = curStart.diff(prevEnd, "hour", true);
-      if (gapHours > 24) return { ok: false, reason: `区间 ${sorted[i - 1].id} 与 ${sorted[i].id} 间隔超过 24 小时` };
-    }
-    return { ok: true };
-  }
+  const mergeDisabled = selectedIds.size < 2 || mergeValidateError !== null;
+  const mergeTooltip =
+    selectedIds.size < 2
+      ? "请选至少2段"
+      : mergeValidateError || undefined;
 
-  function handleConfirmSplit() {
+  async function handleConfirmSplit() {
     if (!splitTargetBlock) return;
     const splitMoment = dayjs(`${splitDate}T${splitTime}`);
     const start = dayjs(splitTargetBlock.startTime);
@@ -254,22 +311,75 @@ export default function OccupancyOverview() {
       toast.error("拆分点无效", "拆分时间必须位于原占用区间内");
       return;
     }
-    toast.success("拆分成功", `${splitTargetBlock.customerName} 的档期已拆分，退款 ¥${splitRefund || 0}`);
-    setSplitModalOpen(false);
-    setSplitTargetBlock(null);
+    try {
+      const result = await splitOccupancy({
+        occupancyId: splitTargetBlock.id,
+        splitDate: splitMoment.toISOString(),
+        cancelAfterSplit: true,
+        refundAmount: Number(splitRefund) || 0,
+        reason: splitReason,
+        operator: "林婉清",
+      });
+      if (result) {
+        toast.success(
+          "拆分成功",
+          `${splitTargetBlock.customerName} 的档期已拆分，退款 ¥${splitRefund || 0}`
+        );
+        setSplitModalOpen(false);
+        setSplitTargetBlock(null);
+      } else {
+        toast.error("拆分失败", "后端返回为空，请稍后重试");
+      }
+    } catch (e: any) {
+      toast.error("拆分失败", e.message || "未知错误");
+    }
   }
 
-  function handleConfirmMerge() {
-    toast.success("合并成功", `已合并 ${selectedIds.size} 个相邻占用区间`);
-    setMergeModalOpen(false);
-    clearSelection();
+  async function handleConfirmMerge() {
+    if (mergeValidateError) {
+      toast.error("合并校验失败", mergeValidateError);
+      return;
+    }
+
+    const blocks = occupancies.filter((o) => selectedIds.has(o.id));
+    if (blocks.length < 2) {
+      toast.error("合并校验失败", "请选至少2段");
+      return;
+    }
+
+    const itemId = blocks[0].itemId;
+    const customerId = blocks[0].customerId;
+    const occupancyIds = [...selectedIds];
+
+    setSubmittingMerge(true);
+    try {
+      const result = await mergeOccupancies({
+        itemId,
+        customerId,
+        occupancyIds,
+        operator: "林婉清",
+        remark: "人工确认合并",
+      });
+      if (result) {
+        toast.success(
+          "合并成功",
+          `已合并 ${result.mergedCount} 段为 ${dayjs(result.mergedBlock.startTime).format("MM/DD")}~${dayjs(result.mergedBlock.endTime).format("MM/DD")} 整段`
+        );
+        setMergeModalOpen(false);
+        clearSelection();
+      } else {
+        toast.error("合并失败（后端校验）", "返回结果为空");
+      }
+    } catch (e: any) {
+      toast.error("合并失败（后端校验）", e.message || "未知错误");
+    } finally {
+      setSubmittingMerge(false);
+    }
   }
 
   const selectedBlocks = Array.from(selectedIds)
-    .map((id) => mockOccupancies.find((b) => b.id === id))
+    .map((id) => occupancies.find((b) => b.id === id))
     .filter(Boolean) as OccupancyBlock[];
-
-  const mergeCheck = canMergeSelected();
 
   return (
     <div className="page-container max-w-[1800px] mx-auto" ref={toastRef}>
@@ -297,20 +407,28 @@ export default function OccupancyOverview() {
             <History className="w-4 h-4" />
             查看历史
           </button>
-          <button
-            disabled={!mergeCheck.ok}
-            onClick={() => setMergeModalOpen(true)}
-            className="btn-primary inline-flex items-center gap-2"
-            title={!mergeCheck.ok ? mergeCheck.reason : undefined}
-          >
-            <Merge className="w-4 h-4" />
-            批量合并
-            {selectedIds.size > 0 && (
-              <span className="ml-1 px-2 py-0.5 rounded-full bg-white/25 text-xs font-semibold">
-                {selectedIds.size}
-              </span>
+          <div className="flex flex-col gap-1">
+            <button
+              disabled={mergeDisabled}
+              onClick={() => setMergeModalOpen(true)}
+              className="btn-primary inline-flex items-center gap-2"
+              title={mergeTooltip}
+            >
+              <Merge className="w-4 h-4" />
+              批量合并
+              {selectedIds.size > 0 && (
+                <span className="ml-1 px-2 py-0.5 rounded-full bg-white/25 text-xs font-semibold">
+                  {selectedIds.size}
+                </span>
+              )}
+            </button>
+            {mergeValidateError && selectedIds.size >= 2 && (
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-600 font-medium">
+                <AlertCircle className="w-3 h-3" />
+                {mergeValidateError}
+              </div>
             )}
-          </button>
+          </div>
         </div>
       </div>
 
@@ -364,7 +482,7 @@ export default function OccupancyOverview() {
                 className="select-field"
               >
                 <option value="all">全部批次</option>
-                {mockBatches.map((b) => (
+                {batches.map((b) => (
                   <option key={b.id} value={b.id}>{b.batchNo}</option>
                 ))}
               </select>
@@ -829,11 +947,11 @@ export default function OccupancyOverview() {
             </button>
             <button
               onClick={handleConfirmMerge}
-              disabled={!mergeCheck.ok}
+              disabled={mergeDisabled || submittingMerge}
               className="btn-primary inline-flex items-center gap-2"
             >
               <Check className="w-4 h-4" />
-              确认合并
+              {submittingMerge ? "合并中..." : "确认合并"}
             </button>
           </>
         }
@@ -934,12 +1052,12 @@ export default function OccupancyOverview() {
               </div>
             </div>
 
-            {!mergeCheck.ok && (
+            {mergeValidateError && (
               <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-3">
                 <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-sm font-semibold text-rose-700">无法执行合并</div>
-                  <div className="text-xs text-rose-600 mt-1">{mergeCheck.reason}</div>
+                  <div className="text-xs text-rose-600 mt-1">{mergeValidateError}</div>
                 </div>
               </div>
             )}

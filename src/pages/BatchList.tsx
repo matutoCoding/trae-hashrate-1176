@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import {
   Search,
   Plus,
@@ -12,111 +12,27 @@ import {
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import { Link } from 'react-router-dom';
+import useStore from '@/store/useStore';
+import type { DressBatch } from '../../shared/types';
 
 type BatchStatus = '待质检' | '在库' | '部分出库' | '已出库' | '已召回';
 
-interface Batch {
-  id: string;
-  batchNo: string;
-  style: string;
-  styleNo: string;
-  supplier: string;
-  quantity: number;
-  expiryDate: string;
-  status: BatchStatus;
-  inboundDate: string;
+function mapStatus(status: DressBatch['status']): BatchStatus {
+  switch (status) {
+    case 'in_stock':
+      return '在库';
+    case 'partial_rented':
+      return '部分出库';
+    case 'rented_out':
+      return '已出库';
+    case 'recalled':
+      return '已召回';
+    case 'disposed':
+      return '已召回';
+    default:
+      return '在库';
+  }
 }
-
-const mockBatches: Batch[] = [
-  {
-    id: '1',
-    batchNo: 'B20260115001',
-    style: '浪漫拖尾婚纱',
-    styleNo: 'WS-0821',
-    supplier: '苏州云锦婚纱有限公司',
-    quantity: 12,
-    expiryDate: '2027-06-15',
-    status: '在库',
-    inboundDate: '2026-01-15',
-  },
-  {
-    id: '2',
-    batchNo: 'B20260118002',
-    style: '法式缎面礼服',
-    styleNo: 'LF-1056',
-    supplier: '上海优雅服饰有限公司',
-    quantity: 8,
-    expiryDate: '2027-01-18',
-    status: '部分出库',
-    inboundDate: '2026-01-18',
-  },
-  {
-    id: '3',
-    batchNo: 'B20260120003',
-    style: '中式秀禾服',
-    styleNo: 'XS-2001',
-    supplier: '苏州锦绣嫁衣坊',
-    quantity: 6,
-    expiryDate: '2028-01-20',
-    status: '待质检',
-    inboundDate: '2026-01-20',
-  },
-  {
-    id: '4',
-    batchNo: 'B20260105004',
-    style: '蕾丝鱼尾婚纱',
-    styleNo: 'WS-0789',
-    supplier: '广州梦纱婚纱有限公司',
-    quantity: 10,
-    expiryDate: '2026-12-05',
-    status: '已出库',
-    inboundDate: '2026-01-05',
-  },
-  {
-    id: '5',
-    batchNo: 'B20251220005',
-    style: '香槟色晚礼服',
-    styleNo: 'LF-0987',
-    supplier: '深圳贵族服饰有限公司',
-    quantity: 15,
-    expiryDate: '2026-11-20',
-    status: '已召回',
-    inboundDate: '2025-12-20',
-  },
-  {
-    id: '6',
-    batchNo: 'B20260110006',
-    style: '简约齐地纱',
-    styleNo: 'WS-0756',
-    supplier: '苏州云锦婚纱有限公司',
-    quantity: 20,
-    expiryDate: '2027-01-10',
-    status: '在库',
-    inboundDate: '2026-01-10',
-  },
-  {
-    id: '7',
-    batchNo: 'B20260112007',
-    style: '复古公主裙',
-    styleNo: 'WS-0812',
-    supplier: '杭州典雅婚纱厂',
-    quantity: 5,
-    expiryDate: '2027-01-12',
-    status: '在库',
-    inboundDate: '2026-01-12',
-  },
-  {
-    id: '8',
-    batchNo: 'B20260122008',
-    style: '星空晚礼服',
-    styleNo: 'LF-1102',
-    supplier: '上海优雅服饰有限公司',
-    quantity: 9,
-    expiryDate: '2028-01-22',
-    status: '待质检',
-    inboundDate: '2026-01-22',
-  },
-];
 
 const statusOptions: { value: '' | BatchStatus; label: string }[] = [
   { value: '', label: '全部状态' },
@@ -141,22 +57,28 @@ function getStatusBadge(status: BatchStatus) {
 const pageSizeOptions = [10, 20, 50];
 
 export default function BatchList() {
+  const { batches, loadBatches, loading } = useStore();
   const [batchNoSearch, setBatchNoSearch] = useState('');
   const [styleSearch, setStyleSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'' | BatchStatus>('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
+  useEffect(() => {
+    loadBatches();
+  }, [loadBatches]);
+
   const filteredBatches = useMemo(() => {
-    return mockBatches.filter((batch) => {
+    return batches.filter((batch) => {
       const matchBatchNo = batch.batchNo.toLowerCase().includes(batchNoSearch.toLowerCase());
       const matchStyle =
         batch.style.toLowerCase().includes(styleSearch.toLowerCase()) ||
-        batch.styleNo.toLowerCase().includes(styleSearch.toLowerCase());
-      const matchStatus = statusFilter === '' || batch.status === statusFilter;
+        batch.styleCode.toLowerCase().includes(styleSearch.toLowerCase());
+      const batchStatus = mapStatus(batch.status);
+      const matchStatus = statusFilter === '' || batchStatus === statusFilter;
       return matchBatchNo && matchStyle && matchStatus;
     });
-  }, [batchNoSearch, styleSearch, statusFilter]);
+  }, [batches, batchNoSearch, styleSearch, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredBatches.length / pageSize));
   const startIndex = (currentPage - 1) * pageSize;
@@ -176,6 +98,65 @@ export default function BatchList() {
     return pages;
   };
 
+  if (loading.batches) {
+    return (
+      <div className="page-container">
+        <div className="page-header">
+          <div>
+            <h1 className="page-title flex items-center gap-3">
+              <Package className="w-8 h-8 text-brand-primary" />
+              礼服批次管理
+            </h1>
+            <p className="page-subtitle">管理所有礼服批次的入库、质检与库存状态</p>
+          </div>
+          <Link to="/batches/new" className="btn-primary flex items-center gap-2">
+            <Plus className="w-4 h-4" />
+            新增入库
+          </Link>
+        </div>
+
+        <div className="card p-5 mb-6 animate-slide-up">
+          <div className="h-8 w-40 bg-rose-50 rounded animate-pulse mb-4" />
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="space-y-2">
+                <div className="h-4 w-20 bg-rose-50 rounded animate-pulse" />
+                <div className="h-10 w-full bg-rose-50 rounded animate-pulse" />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="table-container animate-slide-up">
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead className="table-header">
+                <tr>
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+                    <th key={i} className="table-th">
+                      <div className="h-4 w-20 bg-rose-50 rounded animate-pulse mx-auto" />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <tr key={i} className="table-tr">
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((j) => (
+                      <td key={j} className="table-td">
+                        <div className="h-4 w-full bg-rose-50 rounded animate-pulse" />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="page-container">
       <div className="page-header">
@@ -186,7 +167,7 @@ export default function BatchList() {
           </h1>
           <p className="page-subtitle">管理所有礼服批次的入库、质检与库存状态</p>
         </div>
-        <Link to="/batch/create" className="btn-primary flex items-center gap-2">
+        <Link to="/batches/new" className="btn-primary flex items-center gap-2">
           <Plus className="w-4 h-4" />
           新增入库
         </Link>
@@ -292,6 +273,7 @@ export default function BatchList() {
                 paginatedBatches.map((batch) => {
                   const isExpiringSoon = dayjs(batch.expiryDate).diff(dayjs(), 'month') <= 3;
                   const isExpired = dayjs(batch.expiryDate).isBefore(dayjs());
+                  const batchStatus = mapStatus(batch.status);
                   return (
                     <tr key={batch.id} className="table-tr">
                       <td className="table-td font-mono font-medium text-brand-primary">
@@ -301,7 +283,7 @@ export default function BatchList() {
                         <div>
                           <div className="font-medium">{batch.style}</div>
                           <div className="text-xs text-brand-text-muted mt-0.5">
-                            {batch.styleNo}
+                            {batch.styleCode}
                           </div>
                         </div>
                       </td>
@@ -329,13 +311,13 @@ export default function BatchList() {
                           )}
                         </div>
                       </td>
-                      <td className="table-td">{getStatusBadge(batch.status)}</td>
+                      <td className="table-td">{getStatusBadge(batchStatus)}</td>
                       <td className="table-td text-brand-text-muted">
-                        {dayjs(batch.inboundDate).format('YYYY-MM-DD HH:mm')}
+                        {dayjs(batch.receivedDate).format('YYYY-MM-DD HH:mm')}
                       </td>
                       <td className="table-td text-right">
                         <Link
-                          to={`/batch/${batch.id}`}
+                          to={`/batches/${batch.id}`}
                           className="btn-ghost inline-flex items-center gap-1.5"
                         >
                           <Eye className="w-4 h-4" />

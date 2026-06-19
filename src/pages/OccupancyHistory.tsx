@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import {
@@ -23,23 +23,15 @@ import {
   Radio,
   RotateCcw,
   Eye,
+  Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import EmptyState from "@/components/ui/EmptyState";
 import { useToast } from "@/hooks/useToast";
-import { mockOccupancyActions } from "@/data/mockData";
+import useStore from "@/store/useStore";
 import type { OccupancyAction, OccupancyBlock } from "../../shared/types";
 
 type FilterType = "all" | "merge" | "split";
-
-const OPERATOR_LIST = [
-  "全部操作人",
-  "管理员-张经理",
-  "管理员-李主管",
-  "顾问-王小姐",
-  "顾问-陈小姐",
-  "系统",
-];
 
 function blockSourceStyle(source: OccupancyBlock["source"]) {
   switch (source) {
@@ -141,6 +133,7 @@ function BlockTimelineMini({ blocks, direction }: { blocks: OccupancyBlock[]; di
 export default function OccupancyHistory() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { occupancyActions, loadOccupancyHistory, loading } = useStore();
 
   const [filterType, setFilterType] = useState<FilterType>("all");
   const [filterOperator, setFilterOperator] = useState<string>("全部操作人");
@@ -149,8 +142,17 @@ export default function OccupancyHistory() {
   const [dateTo, setDateTo] = useState<string>("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
+  useEffect(() => {
+    loadOccupancyHistory();
+  }, [loadOccupancyHistory]);
+
+  const operatorList = useMemo(() => {
+    const set = new Set(occupancyActions.map((a) => a.operator).filter(Boolean));
+    return ["全部操作人", ...Array.from(set)];
+  }, [occupancyActions]);
+
   const filteredActions = useMemo(() => {
-    return mockOccupancyActions
+    return occupancyActions
       .filter((a) => {
         if (filterType !== "all" && a.type !== filterType) return false;
         if (filterOperator !== "全部操作人" && a.operator !== filterOperator) return false;
@@ -170,15 +172,15 @@ export default function OccupancyHistory() {
         return true;
       })
       .sort((a, b) => dayjs(b.timestamp).valueOf() - dayjs(a.timestamp).valueOf());
-  }, [filterType, filterOperator, searchKeyword, dateFrom, dateTo]);
+  }, [occupancyActions, filterType, filterOperator, searchKeyword, dateFrom, dateTo]);
 
   const stats = useMemo(() => {
     return {
-      total: mockOccupancyActions.length,
-      merge: mockOccupancyActions.filter((a) => a.type === "merge").length,
-      split: mockOccupancyActions.filter((a) => a.type === "split").length,
+      total: occupancyActions.length,
+      merge: occupancyActions.filter((a) => a.type === "merge").length,
+      split: occupancyActions.filter((a) => a.type === "split").length,
     };
-  }, []);
+  }, [occupancyActions]);
 
   function clearFilters() {
     setFilterType("all");
@@ -294,7 +296,7 @@ export default function OccupancyHistory() {
                 onChange={(e) => setFilterOperator(e.target.value)}
                 className="select-field"
               >
-                {OPERATOR_LIST.map((op) => (
+                {operatorList.map((op) => (
                   <option key={op} value={op}>{op}</option>
                 ))}
               </select>
@@ -335,6 +337,15 @@ export default function OccupancyHistory() {
               </div>
               <span className="text-xs text-brand-text-muted">拆分：单条 → 两条（上段保留，下段退订）</span>
             </div>
+            {loading.occupancies && (
+              <>
+                <div className="w-px h-4 bg-rose-100 mx-2" />
+                <div className="flex items-center gap-1.5 text-xs text-brand-primary">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  加载中...
+                </div>
+              </>
+            )}
           </div>
 
           {(filterType !== "all" || filterOperator !== "全部操作人" || searchKeyword || dateFrom || dateTo) && (
@@ -349,7 +360,7 @@ export default function OccupancyHistory() {
         </div>
       </div>
 
-      {filteredActions.length === 0 ? (
+      {filteredActions.length === 0 && !loading.occupancies ? (
         <EmptyState
           type="search"
           title="未找到匹配的操作记录"
@@ -468,16 +479,31 @@ export default function OccupancyHistory() {
                     </div>
 
                     {action.remark && (
-                      <div className={cn(
-                        "mb-4 p-3 rounded-xl text-xs leading-relaxed flex items-start gap-2.5",
-                        isMerge ? "bg-emerald-50 border border-emerald-100 text-emerald-800" : "bg-orange-50 border border-orange-100 text-orange-800"
-                      )}>
-                        <Sparkles className={cn("w-4 h-4 shrink-0 mt-0.5", isMerge ? "text-emerald-500" : "text-orange-500")} />
-                        <div>
-                          <span className="font-bold">{isMerge ? "合并说明：" : "拆分原因："}</span>
-                          {action.remark}
+                      <blockquote
+                        className={cn(
+                          "mb-4 p-4 rounded-2xl text-sm leading-relaxed flex items-start gap-3 border-l-4",
+                          isMerge
+                            ? "bg-emerald-50/80 border-emerald-400 text-emerald-900 border-r border-t border-b border-emerald-200"
+                            : "bg-gradient-to-r from-orange-50 via-amber-50 to-orange-50 border-orange-400 text-orange-900 border-r border-t border-b border-orange-200 shadow-sm"
+                        )}
+                      >
+                        <Sparkles className={cn("w-5 h-5 shrink-0 mt-0.5", isMerge ? "text-emerald-500" : "text-amber-500")} />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 mb-1.5">
+                            <span className={cn(
+                              "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold",
+                              isMerge
+                                ? "bg-emerald-200 text-emerald-800"
+                                : "bg-gradient-to-r from-amber-200 to-orange-200 text-orange-800"
+                            )}>
+                              {isMerge ? "📋 合并说明" : "📝 拆分备注 / 退款原因"}
+                            </span>
+                          </div>
+                          <p className="whitespace-pre-wrap break-words font-medium">
+                            {action.remark}
+                          </p>
                         </div>
-                      </div>
+                      </blockquote>
                     )}
 
                     <div className={cn(

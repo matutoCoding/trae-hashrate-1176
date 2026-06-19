@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   ArrowLeft,
   Package,
@@ -25,32 +25,76 @@ import {
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import { Link, useParams } from 'react-router-dom';
+import useStore from '@/store/useStore';
+import EmptyState from '@/components/ui/EmptyState';
+import type { DressBatch, BatchItem, Appointment, Recall } from '../../shared/types';
 
 type BatchStatus = '待质检' | '在库' | '部分出库' | '已出库' | '已召回';
 type ItemStatus = '在库' | '已预约' | '租赁中' | '保养中' | '维修中' | '已售' | '已召回';
 type TabKey = 'items' | 'history' | 'appointments' | 'recalls';
 
-interface BatchInfo {
-  id: string;
-  batchNo: string;
-  style: string;
-  styleNo: string;
-  supplier: string;
-  quantity: number;
-  expiryDate: string;
-  inboundDate: string;
-  status: BatchStatus;
-  remark: string;
-  sizes: string[];
-  passedCount: number;
-  failedCount: number;
+function mapBatchStatus(status: DressBatch['status']): BatchStatus {
+  switch (status) {
+    case 'in_stock':
+      return '在库';
+    case 'partial_rented':
+      return '部分出库';
+    case 'rented_out':
+      return '已出库';
+    case 'recalled':
+      return '已召回';
+    case 'disposed':
+      return '已召回';
+    default:
+      return '在库';
+  }
 }
 
-interface SingleItem {
-  id: string;
-  rfid: string;
-  size: string;
-  status: ItemStatus;
+function mapItemStatus(status: BatchItem['status']): ItemStatus {
+  switch (status) {
+    case 'available':
+      return '在库';
+    case 'reserved':
+      return '已预约';
+    case 'rented':
+      return '租赁中';
+    case 'repairing':
+      return '维修中';
+    case 'recalled':
+      return '已召回';
+    default:
+      return '在库';
+  }
+}
+
+function mapAppointmentStatus(status: Appointment['status']) {
+  switch (status) {
+    case 'pending':
+      return '待确认';
+    case 'confirmed':
+      return '已确认';
+    case 'completed':
+      return '已归还';
+    case 'cancelled':
+      return '已取消';
+    default:
+      return '待确认';
+  }
+}
+
+function mapRecallStatus(status: Recall['status']) {
+  switch (status) {
+    case 'pending':
+      return '处理中';
+    case 'in_progress':
+      return '处理中';
+    case 'completed':
+      return '已完成';
+    case 'cancelled':
+      return '已撤销';
+    default:
+      return '处理中';
+  }
 }
 
 interface HistoryItem {
@@ -62,7 +106,7 @@ interface HistoryItem {
   type: 'info' | 'success' | 'warning' | 'danger';
 }
 
-interface AppointmentItem {
+interface AppointmentItemView {
   id: string;
   appointmentNo: string;
   customerName: string;
@@ -72,7 +116,7 @@ interface AppointmentItem {
   status: '待确认' | '已确认' | '租赁中' | '已归还' | '已取消';
 }
 
-interface RecallItem {
+interface RecallItemView {
   id: string;
   recallNo: string;
   reason: string;
@@ -81,138 +125,7 @@ interface RecallItem {
   status: '处理中' | '已完成' | '已撤销';
 }
 
-const mockBatch: BatchInfo = {
-  id: '1',
-  batchNo: 'B20260115001',
-  style: '浪漫拖尾婚纱',
-  styleNo: 'WS-0821',
-  supplier: '苏州云锦婚纱有限公司',
-  quantity: 12,
-  expiryDate: '2027-06-15',
-  inboundDate: '2026-01-15',
-  status: '在库',
-  remark: '春季新款到货，品质优良',
-  sizes: ['S', 'M', 'L', 'XL'],
-  passedCount: 11,
-  failedCount: 1,
-};
-
-const mockItems: SingleItem[] = [
-  { id: '1', rfid: 'RFID-8921-001', size: 'S', status: '在库' },
-  { id: '2', rfid: 'RFID-8921-002', size: 'S', status: '已预约' },
-  { id: '3', rfid: 'RFID-8921-003', size: 'M', status: '在库' },
-  { id: '4', rfid: 'RFID-8921-004', size: 'M', status: '租赁中' },
-  { id: '5', rfid: 'RFID-8921-005', size: 'M', status: '在库' },
-  { id: '6', rfid: 'RFID-8921-006', size: 'M', status: '保养中' },
-  { id: '7', rfid: 'RFID-8921-007', size: 'L', status: '在库' },
-  { id: '8', rfid: 'RFID-8921-008', size: 'L', status: '在库' },
-  { id: '9', rfid: 'RFID-8921-009', size: 'L', status: '维修中' },
-  { id: '10', rfid: 'RFID-8921-010', size: 'XL', status: '在库' },
-  { id: '11', rfid: 'RFID-8921-011', size: 'XL', status: '已召回' },
-  { id: '12', rfid: 'RFID-8921-012', size: 'XL', status: '在库' },
-];
-
-const mockHistory: HistoryItem[] = [
-  {
-    id: '1',
-    time: '2026-02-10 14:30:00',
-    action: '召回操作',
-    operator: '质检主管 - 王工',
-    description: 'RFID-8921-011 因拉链质量问题被召回，已送返供应商',
-    type: 'warning',
-  },
-  {
-    id: '2',
-    time: '2026-02-08 09:15:00',
-    action: '归还入库',
-    operator: '仓管 - 小李',
-    description: 'RFID-8921-004 完成租赁归还，状态更新为保养中',
-    type: 'info',
-  },
-  {
-    id: '3',
-    time: '2026-02-05 10:00:00',
-    action: '发起租赁',
-    operator: '前台 - 张小姐',
-    description: 'RFID-8921-004 关联预约单 AP20260205003，客户：陈女士',
-    type: 'success',
-  },
-  {
-    id: '4',
-    time: '2026-02-03 16:20:00',
-    action: '创建预约',
-    operator: '前台 - 张小姐',
-    description: 'RFID-8921-002 被预约单 AP20260210001 锁定，婚礼日期：2026-02-28',
-    type: 'info',
-  },
-  {
-    id: '5',
-    time: '2026-01-28 11:00:00',
-    action: '维修送修',
-    operator: '质检主管 - 王工',
-    description: 'RFID-8921-009 蕾丝破损送修，预计 3 天完成',
-    type: 'danger',
-  },
-  {
-    id: '6',
-    time: '2026-01-16 14:00:00',
-    action: '质量验收通过',
-    operator: '质检员 - 小陈',
-    description: '批次抽检 12 件，合格 11 件，不合格 1 件（尺寸偏差）已标记处理',
-    type: 'success',
-  },
-  {
-    id: '7',
-    time: '2026-01-15 09:30:00',
-    action: '批次入库',
-    operator: '仓管 - 小李',
-    description: '批次 B20260115001 创建，数量 12 件，绑定 RFID 标签完成',
-    type: 'info',
-  },
-];
-
-const mockAppointments: AppointmentItem[] = [
-  {
-    id: '1',
-    appointmentNo: 'AP20260210001',
-    customerName: '李女士',
-    phone: '138****8821',
-    eventDate: '2026-02-28',
-    itemsCount: 1,
-    status: '已确认',
-  },
-  {
-    id: '2',
-    appointmentNo: 'AP20260205003',
-    customerName: '陈女士',
-    phone: '139****6672',
-    eventDate: '2026-02-20',
-    itemsCount: 1,
-    status: '租赁中',
-  },
-  {
-    id: '3',
-    appointmentNo: 'AP20260120007',
-    customerName: '王女士',
-    phone: '137****3345',
-    eventDate: '2026-01-25',
-    itemsCount: 1,
-    status: '已归还',
-  },
-];
-
-const mockRecalls: RecallItem[] = [
-  {
-    id: '1',
-    recallNo: 'RC20260210001',
-    reason: '拉链质量问题 - 供应商同款批次已报告多起故障',
-    createdAt: '2026-02-10 14:30:00',
-    itemsCount: 1,
-    status: '处理中',
-  },
-];
-
-function getStatusBadge(status: BatchStatus | ItemStatus | AppointmentItem['status'] | RecallItem['status']) {
+function getStatusBadge(status: BatchStatus | ItemStatus | AppointmentItemView['status'] | RecallItemView['status']) {
   const styles: Record<string, string> = {
     待质检: 'badge-warning',
     在库: 'badge-success',
@@ -260,33 +173,244 @@ const tabs: { key: TabKey; label: string; icon: typeof ListChecks }[] = [
 
 export default function BatchDetail() {
   const { id } = useParams<{ id: string }>();
+  const {
+    batches,
+    loadBatches,
+    loadBatchById,
+    appointments,
+    loadAppointments,
+    recalls,
+    loadRecalls,
+    loading,
+  } = useStore();
+
+  const [batch, setBatch] = useState<DressBatch | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('items');
   const [itemStatusFilter, setItemStatusFilter] = useState<'' | ItemStatus>('');
   const [itemSearch, setItemSearch] = useState('');
-  const batch = mockBatch;
 
-  const filteredItems = mockItems.filter((item) => {
-    const matchStatus = itemStatusFilter === '' || item.status === itemStatusFilter;
-    const matchSearch =
-      item.rfid.toLowerCase().includes(itemSearch.toLowerCase()) ||
-      item.size.toLowerCase().includes(itemSearch.toLowerCase());
-    return matchStatus && matchSearch;
-  });
+  useEffect(() => {
+    const loadData = async () => {
+      if (!id) {
+        setNotFound(true);
+        return;
+      }
+      if (batches.length === 0) {
+        await loadBatches();
+      }
+      if (appointments.length === 0) {
+        loadAppointments();
+      }
+      if (recalls.length === 0) {
+        loadRecalls();
+      }
+      const found = batches.find((b) => b.id === id);
+      if (found) {
+        setBatch(found);
+        setNotFound(false);
+      } else {
+        const loaded = await loadBatchById(id);
+        if (loaded) {
+          setBatch(loaded);
+          setNotFound(false);
+        } else {
+          setNotFound(true);
+        }
+      }
+    };
+    loadData();
+  }, [id, batches, loadBatches, loadBatchById, appointments, loadAppointments, recalls, loadRecalls]);
 
+  const items = useMemo(() => batch?.items ?? [], [batch]);
+
+  const filteredItems = useMemo(() => {
+    return items.filter((item) => {
+      const itemStatus = mapItemStatus(item.status);
+      const matchStatus = itemStatusFilter === '' || itemStatus === itemStatusFilter;
+      const matchSearch =
+        item.rfid.toLowerCase().includes(itemSearch.toLowerCase()) ||
+        item.size.toLowerCase().includes(itemSearch.toLowerCase());
+      return matchStatus && matchSearch;
+    });
+  }, [items, itemStatusFilter, itemSearch]);
+
+  const itemStatusCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    items.forEach((item) => {
+      const status = mapItemStatus(item.status);
+      counts[status] = (counts[status] || 0) + 1;
+    });
+    return counts;
+  }, [items]);
+
+  const historyItems = useMemo((): HistoryItem[] => {
+    if (!batch) return [];
+    const history: HistoryItem[] = [];
+
+    history.push({
+      id: `inbound-${batch.id}`,
+      time: batch.receivedDate,
+      action: '批次入库',
+      operator: '系统自动记录',
+      description: `批次 ${batch.batchNo} 创建，数量 ${batch.quantity} 件，质量合格 ${batch.qualityPassed} 件，不合格 ${batch.qualityFailed} 件`,
+      type: 'info',
+    });
+
+    if (batch.remark) {
+      history.push({
+        id: `remark-${batch.id}`,
+        time: batch.receivedDate,
+        action: '入库备注',
+        operator: '系统自动记录',
+        description: batch.remark,
+        type: 'info',
+      });
+    }
+
+    appointments.forEach((apt) => {
+      const itemIds = items.map((i) => i.id);
+      const matchedItems = apt.dressItems.filter((d) => itemIds.includes(d.itemId));
+      if (matchedItems.length === 0) return;
+
+      const rfids = matchedItems.map((m) => m.rfid).join(', ');
+
+      history.push({
+        id: `apt-${apt.id}-${apt.status}`,
+        time: apt.startTime,
+        action: apt.status === 'completed' ? '归还入库' : apt.status === 'confirmed' ? '发起租赁' : apt.status === 'pending' ? '创建预约' : '取消预约',
+        operator: `${apt.customer.brideName || apt.customer.groomName}`,
+        description: `${rfids} ${apt.status === 'cancelled' ? '预约已取消' : `关联预约单 ${apt.orderNo}，客户：${apt.customer.brideName || apt.customer.groomName}`}`,
+        type: apt.status === 'completed' ? 'info' : apt.status === 'confirmed' ? 'success' : apt.status === 'cancelled' ? 'danger' : 'info',
+      });
+    });
+
+    recalls.forEach((recall) => {
+      if (recall.batchNo !== batch.batchNo) return;
+      history.push({
+        id: `recall-${recall.id}`,
+        time: recall.createdAt,
+        action: '召回操作',
+        operator: '系统自动记录',
+        description: `批次 ${recall.batchNo} 召回：${recall.reason}`,
+        type: 'warning',
+      });
+    });
+
+    history.sort((a, b) => dayjs(b.time).valueOf() - dayjs(a.time).valueOf());
+    return history;
+  }, [batch, appointments, recalls, items]);
+
+  const relatedAppointments = useMemo((): AppointmentItemView[] => {
+    if (!batch) return [];
+    const itemIds = items.map((i) => i.id);
+    const result = new Map<string, AppointmentItemView>();
+
+    appointments.forEach((apt) => {
+      const matchedItems = apt.dressItems.filter((d) => itemIds.includes(d.itemId));
+      if (matchedItems.length === 0) return;
+      const phone = apt.customer.phone.replace(/(\d{3})\d{4}(\d{4})/, '$1****$2');
+      const eventDate = apt.customer.weddingDate;
+      result.set(apt.id, {
+        id: apt.id,
+        appointmentNo: apt.orderNo,
+        customerName: apt.customer.brideName || apt.customer.groomName,
+        phone,
+        eventDate,
+        itemsCount: matchedItems.length,
+        status: mapAppointmentStatus(apt.status),
+      });
+    });
+
+    return Array.from(result.values());
+  }, [batch, items, appointments]);
+
+  const relatedRecalls = useMemo((): RecallItemView[] => {
+    if (!batch) return [];
+    return recalls
+      .filter((r) => r.batchNo === batch.batchNo)
+      .map((r) => ({
+        id: r.id,
+        recallNo: r.id,
+        reason: r.reason,
+        createdAt: r.createdAt,
+        itemsCount: r.affectedOrders.reduce((sum, o) => sum + o.items.length, 0),
+        status: mapRecallStatus(r.status),
+      }));
+  }, [batch, recalls]);
+
+  if (notFound) {
+    return (
+      <div className="page-container">
+        <div className="page-header">
+          <div>
+            <div className="flex items-center gap-3 mb-1">
+              <Link to="/batches" className="btn-ghost p-2 -ml-2">
+                <ArrowLeft className="w-5 h-5" />
+              </Link>
+              <h1 className="page-title flex items-center gap-3">
+                <Package className="w-8 h-8 text-brand-primary" />
+                批次详情
+              </h1>
+            </div>
+          </div>
+        </div>
+        <EmptyState
+          type="data"
+          title="批次不存在"
+          description="找不到该批次记录，可能已被删除或编号有误"
+          action={{
+            label: '返回批次列表',
+            onClick: () => (window.location.href = '/batches'),
+            icon: Package,
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (!batch || loading.batches) {
+    return (
+      <div className="page-container">
+        <div className="page-header">
+          <div>
+            <div className="flex items-center gap-3 mb-1">
+              <Link to="/batches" className="btn-ghost p-2 -ml-2">
+                <ArrowLeft className="w-5 h-5" />
+              </Link>
+              <h1 className="page-title flex items-center gap-3">
+                <Package className="w-8 h-8 text-brand-primary" />
+                批次详情
+              </h1>
+            </div>
+            <div className="h-5 w-80 bg-rose-50 rounded animate-pulse ml-11 mt-2" />
+          </div>
+        </div>
+        <div className="card p-6 mb-6 animate-slide-up">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+              <div key={i} className="space-y-2">
+                <div className="h-4 w-24 bg-rose-50 rounded animate-pulse" />
+                <div className="h-6 w-full bg-rose-50 rounded animate-pulse" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const batchStatus = mapBatchStatus(batch.status);
   const isExpiringSoon = dayjs(batch.expiryDate).diff(dayjs(), 'month') <= 3;
   const isExpired = dayjs(batch.expiryDate).isBefore(dayjs());
-
-  const itemStatusCounts = mockItems.reduce((acc, item) => {
-    acc[item.status] = (acc[item.status] || 0) + 1;
-    return acc;
-  }, {} as Record<string, number>);
+  const availableCount = itemStatusCounts['在库'] || 0;
 
   return (
     <div className="page-container">
       <div className="page-header">
         <div>
           <div className="flex items-center gap-3 mb-1">
-            <Link to="/batch" className="btn-ghost p-2 -ml-2">
+            <Link to="/batches" className="btn-ghost p-2 -ml-2">
               <ArrowLeft className="w-5 h-5" />
             </Link>
             <h1 className="page-title flex items-center gap-3">
@@ -322,7 +446,7 @@ export default function BatchDetail() {
                   <h2 className="font-serif text-xl font-semibold text-brand-text">
                     {batch.style}
                   </h2>
-                  {getStatusBadge(batch.status)}
+                  {getStatusBadge(batchStatus)}
                   <button
                     className="btn-ghost p-1.5 -m-1.5"
                     onClick={() => {
@@ -336,7 +460,7 @@ export default function BatchDetail() {
                 <div className="flex items-center gap-4 text-sm text-brand-text-muted flex-wrap">
                   <span className="flex items-center gap-1.5">
                     <Tag className="w-3.5 h-3.5" />
-                    款号 <span className="font-mono text-brand-text">{batch.styleNo}</span>
+                    款号 <span className="font-mono text-brand-text">{batch.styleCode}</span>
                   </span>
                   <span className="flex items-center gap-1.5">
                     <Package className="w-3.5 h-3.5" />
@@ -357,21 +481,21 @@ export default function BatchDetail() {
               <div className="rounded-xl p-4 bg-gradient-to-br from-green-50 to-white border border-green-100">
                 <div className="text-xs text-brand-text-muted mb-1.5">合格数</div>
                 <div className="flex items-baseline gap-1">
-                  <span className="text-2xl font-bold text-green-600">{batch.passedCount}</span>
+                  <span className="text-2xl font-bold text-green-600">{batch.qualityPassed}</span>
                   <span className="text-xs text-brand-text-muted">件</span>
                 </div>
               </div>
               <div className="rounded-xl p-4 bg-gradient-to-br from-rose-50 to-white border border-rose-100">
                 <div className="text-xs text-brand-text-muted mb-1.5">不合格数</div>
                 <div className="flex items-baseline gap-1">
-                  <span className="text-2xl font-bold text-rose-600">{batch.failedCount}</span>
+                  <span className="text-2xl font-bold text-rose-600">{batch.qualityFailed}</span>
                   <span className="text-xs text-brand-text-muted">件</span>
                 </div>
               </div>
               <div className="rounded-xl p-4 bg-gradient-to-br from-gold-50 to-white border border-gold-100">
                 <div className="text-xs text-brand-text-muted mb-1.5">在库可用</div>
                 <div className="flex items-baseline gap-1">
-                  <span className="text-2xl font-bold text-gold-600">{itemStatusCounts['在库'] || 0}</span>
+                  <span className="text-2xl font-bold text-gold-600">{availableCount}</span>
                   <span className="text-xs text-brand-text-muted">件</span>
                 </div>
               </div>
@@ -403,7 +527,7 @@ export default function BatchDetail() {
               <Calendar className="w-4 h-4 text-brand-primary shrink-0 mt-0.5" />
               <div>
                 <div className="text-xs text-brand-text-muted mb-0.5">入库日期</div>
-                <div className="text-brand-text">{dayjs(batch.inboundDate).format('YYYY年MM月DD日')}</div>
+                <div className="text-brand-text">{dayjs(batch.receivedDate).format('YYYY年MM月DD日')}</div>
               </div>
             </div>
             <div className="flex items-start gap-3">
@@ -464,7 +588,7 @@ export default function BatchDetail() {
                         isActive ? 'bg-brand-primary/10' : 'bg-gray-100'
                       }`}
                     >
-                      {mockItems.length}
+                      {items.length}
                     </span>
                   )}
                   {tab.key === 'appointments' && (
@@ -473,16 +597,16 @@ export default function BatchDetail() {
                         isActive ? 'bg-brand-primary/10' : 'bg-gray-100'
                       }`}
                     >
-                      {mockAppointments.length}
+                      {relatedAppointments.length}
                     </span>
                   )}
-                  {tab.key === 'recalls' && mockRecalls.length > 0 && (
+                  {tab.key === 'recalls' && relatedRecalls.length > 0 && (
                     <span
                       className={`ml-0.5 text-xs px-1.5 py-0.5 rounded-full ${
                         isActive ? 'bg-brand-primary/10' : 'bg-gray-100'
                       }`}
                     >
-                      {mockRecalls.length}
+                      {relatedRecalls.length}
                     </span>
                   )}
                 </button>
@@ -572,7 +696,7 @@ export default function BatchDetail() {
                           <td className="table-td">
                             <span className="badge-gold">{item.size}</span>
                           </td>
-                          <td className="table-td">{getStatusBadge(item.status)}</td>
+                          <td className="table-td">{getStatusBadge(mapItemStatus(item.status))}</td>
                           <td className="table-td text-right">
                             <button className="btn-ghost py-1.5 px-3 text-xs inline-flex items-center gap-1">
                               查看详情
@@ -590,52 +714,61 @@ export default function BatchDetail() {
 
           {activeTab === 'history' && (
             <div className="animate-fade-in">
-              <div className="relative pl-6">
-                <div className="absolute left-[7px] top-1.5 bottom-1.5 w-px bg-gradient-to-b from-rose-200 via-gold-200 to-transparent" />
-                <div className="space-y-6">
-                  {mockHistory.map((item) => {
-                    const { Icon, color } = getTimelineIcon(item.type);
-                    return (
-                      <div key={item.id} className="relative">
-                        <div className={`timeline-dot border-2 ${color}`}>
-                          <div className="w-full h-full flex items-center justify-center">
-                            {Icon}
-                          </div>
-                        </div>
-                        <div className="card p-4 ml-4 hover:shadow-card-hover transition-shadow">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium text-brand-text">{item.action}</span>
+              {historyItems.length === 0 ? (
+                <EmptyState
+                  type="data"
+                  title="暂无流向历史"
+                  description="该批次目前还没有任何操作记录"
+                />
+              ) : (
+                <div className="relative pl-6">
+                  <div className="absolute left-[7px] top-1.5 bottom-1.5 w-px bg-gradient-to-b from-rose-200 via-gold-200 to-transparent" />
+                  <div className="space-y-6">
+                    {historyItems.map((item) => {
+                      const { Icon, color } = getTimelineIcon(item.type);
+                      return (
+                        <div key={item.id} className="relative">
+                          <div className={`timeline-dot border-2 ${color}`}>
+                            <div className="w-full h-full flex items-center justify-center">
+                              {Icon}
                             </div>
+                          </div>
+                          <div className="card p-4 ml-4 hover:shadow-card-hover transition-shadow">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium text-brand-text">{item.action}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-xs text-brand-text-muted">
+                                <Clock className="w-3 h-3" />
+                                {dayjs(item.time).format('YYYY-MM-DD HH:mm:ss')}
+                              </div>
+                            </div>
+                            <p className="text-sm text-brand-text-muted mb-2">{item.description}</p>
                             <div className="flex items-center gap-1.5 text-xs text-brand-text-muted">
-                              <Clock className="w-3 h-3" />
-                              {dayjs(item.time).format('YYYY-MM-DD HH:mm:ss')}
+                              <User className="w-3 h-3" />
+                              操作人：{item.operator}
                             </div>
                           </div>
-                          <p className="text-sm text-brand-text-muted mb-2">{item.description}</p>
-                          <div className="flex items-center gap-1.5 text-xs text-brand-text-muted">
-                            <User className="w-3 h-3" />
-                            操作人：{item.operator}
-                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
 
           {activeTab === 'appointments' && (
             <div className="animate-fade-in">
-              {mockAppointments.length === 0 ? (
-                <div className="text-center py-16 text-brand-text-muted">
-                  <CalendarDays className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                  <p>暂无关联预约单</p>
-                </div>
+              {relatedAppointments.length === 0 ? (
+                <EmptyState
+                  type="data"
+                  title="暂无关联预约单"
+                  description="该批次的单品目前还没有关联任何预约"
+                />
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                  {mockAppointments.map((apt) => (
+                  {relatedAppointments.map((apt) => (
                     <div
                       key={apt.id}
                       className="card-hover p-5 flex flex-col gap-3 cursor-pointer"
@@ -685,11 +818,12 @@ export default function BatchDetail() {
 
           {activeTab === 'recalls' && (
             <div className="animate-fade-in">
-              {mockRecalls.length === 0 ? (
-                <div className="text-center py-16 text-brand-text-muted">
-                  <AlertTriangle className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                  <p>暂无关联召回记录</p>
-                </div>
+              {relatedRecalls.length === 0 ? (
+                <EmptyState
+                  type="data"
+                  title="暂无关联召回记录"
+                  description="该批次目前还没有任何召回记录"
+                />
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-rose-50">
                   <table className="w-full">
@@ -704,7 +838,7 @@ export default function BatchDetail() {
                       </tr>
                     </thead>
                     <tbody>
-                      {mockRecalls.map((recall) => (
+                      {relatedRecalls.map((recall) => (
                         <tr key={recall.id} className="table-tr">
                           <td className="table-td">
                             <div className="flex items-center gap-2">

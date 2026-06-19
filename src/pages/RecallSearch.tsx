@@ -15,133 +15,21 @@ import {
 } from "lucide-react";
 import dayjs from "dayjs";
 import { useNavigate } from "react-router-dom";
+import { useStore } from "@/store/useStore";
+import { useToast } from "@/hooks/useToast";
+import EmptyState from "@/components/ui/EmptyState";
+import type { RecallOrder, DressBatch } from "../../shared/types";
 
-type RecallStatus = "pending" | "notified" | "confirmed" | "returned" | "processed";
+type DisplayStatus = "pending" | "notified" | "confirmed" | "returned" | "processed";
 
-interface AffectedOrder {
-  id: string;
-  coupleName: string;
-  phone: string;
-  weddingDate: string;
-  rentalStart: string;
-  rentalEnd: string;
-  rfid: string;
-  status: RecallStatus;
-  orderNo: string;
+interface SearchResultType {
+  batch: DressBatch | undefined;
+  recall?: any;
+  affectedOrders: RecallOrder[];
+  affectedCustomers: number;
 }
 
-interface BatchInfo {
-  batchNo: string;
-  dressName: string;
-  totalQuantity: number;
-  affectedQuantity: number;
-  productionDate: string;
-  supplier: string;
-  issue: string;
-}
-
-const mockBatchInfo: BatchInfo = {
-  batchNo: "WL2026-0615-A003",
-  dressName: "塞纳河畔·抹胸拖尾主纱",
-  totalQuantity: 12,
-  affectedQuantity: 8,
-  productionDate: "2026-06-15",
-  supplier: "苏州云锦礼服织造厂",
-  issue: "经检测该批次面料存在色牢度不达标问题，可能在穿着过程中掉色",
-};
-
-const mockAffectedOrders: AffectedOrder[] = [
-  {
-    id: "1",
-    coupleName: "张明 & 李婷",
-    phone: "138****5678",
-    weddingDate: "2026-07-18",
-    rentalStart: "2026-07-16",
-    rentalEnd: "2026-07-20",
-    rfid: "RF-20260718-0012",
-    status: "pending",
-    orderNo: "DD20260520001",
-  },
-  {
-    id: "2",
-    coupleName: "王浩 & 陈雪",
-    phone: "139****2345",
-    weddingDate: "2026-07-25",
-    rentalStart: "2026-07-23",
-    rentalEnd: "2026-07-27",
-    rfid: "RF-20260725-0034",
-    status: "notified",
-    orderNo: "DD20260518015",
-  },
-  {
-    id: "3",
-    coupleName: "刘阳 & 赵悦",
-    phone: "137****8901",
-    weddingDate: "2026-08-02",
-    rentalStart: "2026-07-31",
-    rentalEnd: "2026-08-04",
-    rfid: "RF-20260802-0056",
-    status: "pending",
-    orderNo: "DD20260601023",
-  },
-  {
-    id: "4",
-    coupleName: "周凯 & 吴思",
-    phone: "136****4567",
-    weddingDate: "2026-08-08",
-    rentalStart: "2026-08-06",
-    rentalEnd: "2026-08-10",
-    rfid: "RF-20260808-0078",
-    status: "confirmed",
-    orderNo: "DD20260610045",
-  },
-  {
-    id: "5",
-    coupleName: "郑伟 & 孙丽",
-    phone: "135****1234",
-    weddingDate: "2026-08-15",
-    rentalStart: "2026-08-13",
-    rentalEnd: "2026-08-17",
-    rfid: "RF-20260815-0090",
-    status: "pending",
-    orderNo: "DD20260615067",
-  },
-  {
-    id: "6",
-    coupleName: "黄磊 & 朱琳",
-    phone: "134****7890",
-    weddingDate: "2026-08-20",
-    rentalStart: "2026-08-18",
-    rentalEnd: "2026-08-22",
-    rfid: "RF-20260820-0112",
-    status: "returned",
-    orderNo: "DD20260620089",
-  },
-  {
-    id: "7",
-    coupleName: "何俊 & 林芳",
-    phone: "133****3456",
-    weddingDate: "2026-08-28",
-    rentalStart: "2026-08-26",
-    rentalEnd: "2026-08-30",
-    rfid: "RF-20260828-0134",
-    status: "pending",
-    orderNo: "DD20260625101",
-  },
-  {
-    id: "8",
-    coupleName: "马超 & 黄蓉",
-    phone: "132****6789",
-    weddingDate: "2026-09-05",
-    rentalStart: "2026-09-03",
-    rentalEnd: "2026-09-07",
-    rfid: "RF-20260905-0156",
-    status: "pending",
-    orderNo: "DD20260630123",
-  },
-];
-
-const statusConfig: Record<RecallStatus, { label: string; className: string }> = {
+const statusConfig: Record<DisplayStatus, { label: string; className: string }> = {
   pending: { label: "待通知", className: "badge-default" },
   notified: { label: "已通知", className: "badge-info" },
   confirmed: { label: "已确认", className: "badge-warning" },
@@ -149,26 +37,52 @@ const statusConfig: Record<RecallStatus, { label: string; className: string }> =
   processed: { label: "已处理", className: "badge-gold" },
 };
 
+const mapStatus = (s: RecallOrder["recallStatus"]): DisplayStatus => {
+  if (s === "not_notified") return "pending";
+  return s;
+};
+
 export default function RecallSearch() {
   const navigate = useNavigate();
+  const toast = useToast();
+  const { searchRecallByBatchNo, createRecall } = useStore();
   const [searchText, setSearchText] = useState("");
-  const [hasSearched, setHasSearched] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const [searchResult, setSearchResult] = useState<SearchResultType | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [recallReason, setRecallReason] = useState("");
   const [selectedOrders, setSelectedOrders] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSearch = () => {
-    if (searchText.trim()) {
-      setHasSearched(true);
+  const handleSearch = async () => {
+    if (!searchText.trim()) return;
+    setSearched(true);
+    setSearchError(null);
+    setSearchResult(null);
+    setLoading(true);
+    try {
+      const result = await searchRecallByBatchNo(searchText.trim());
+      if (!result || !result.batch) {
+        setSearchError("查不到结果");
+        return;
+      }
+      setSearchResult(result);
+      setSelectedOrders(result.affectedOrders.map((o) => o.orderId));
+    } catch (err: any) {
+      setSearchError(err.message || "查询失败");
+    } finally {
+      setLoading(false);
     }
   };
 
   const handleSelectAll = () => {
-    if (selectedOrders.length === mockAffectedOrders.length) {
+    if (!searchResult) return;
+    if (selectedOrders.length === searchResult.affectedOrders.length) {
       setSelectedOrders([]);
     } else {
-      setSelectedOrders(mockAffectedOrders.map((o) => o.id));
+      setSelectedOrders(searchResult.affectedOrders.map((o) => o.orderId));
     }
   };
 
@@ -178,15 +92,38 @@ export default function RecallSearch() {
     );
   };
 
-  const handleSubmitRecall = () => {
+  const handleSubmitRecall = async () => {
     if (!recallReason.trim()) return;
-    setIsSubmitting(true);
-    setTimeout(() => {
+    if (selectedOrders.length === 0) return;
+    if (!searchResult) return;
+    try {
+      setIsSubmitting(true);
+      const affectedOrdersToCreate = searchResult.affectedOrders.filter((o) =>
+        selectedOrders.includes(o.orderId)
+      );
+      const created = await createRecall({
+        batchNo: searchText.trim(),
+        reason: recallReason,
+        affectedOrders: affectedOrdersToCreate,
+      });
+      if (created) {
+        toast.success(
+          "召回创建成功",
+          `召回编号 ${created.id} 已创建，共 ${created.progress.total} 个订单`
+        );
+        navigate("/recalls/list");
+      } else {
+        toast.error("创建失败", "服务器未返回数据");
+      }
+    } catch (err: any) {
+      toast.error("创建失败", err.message);
+    } finally {
       setIsSubmitting(false);
-      setShowModal(false);
-      navigate("/recall/list");
-    }, 1500);
+    }
   };
+
+  const displayOrders = searchResult?.affectedOrders ?? [];
+  const batch = searchResult?.batch;
 
   return (
     <div className="page-container bg-ivory-gradient min-h-screen">
@@ -202,7 +139,7 @@ export default function RecallSearch() {
             </p>
           </div>
           <button
-            onClick={() => navigate("/recall/list")}
+            onClick={() => navigate("/recalls/list")}
             className="btn-secondary flex items-center gap-2"
           >
             <History className="w-4 h-4" />
@@ -231,25 +168,28 @@ export default function RecallSearch() {
                          bg-brand-gradient text-white flex items-center justify-center
                          hover:shadow-card-hover hover:scale-105 transition-all duration-200
                          disabled:opacity-50"
-                disabled={!searchText.trim()}
+                disabled={!searchText.trim() || loading}
               >
-                <Search className="w-5 h-5" />
+                {loading ? (
+                  <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                ) : (
+                  <Search className="w-5 h-5" />
+                )}
               </button>
             </div>
             <div className="mt-4 flex flex-wrap gap-2 justify-center">
               <span className="text-sm text-brand-text-muted">快速搜索：</span>
               {["WL2026-0615-A003", "WL2026-0610-B007", "WL2026-0601-C012"].map(
-                (batch) => (
+                (b) => (
                   <button
-                    key={batch}
+                    key={b}
                     onClick={() => {
-                      setSearchText(batch);
-                      setHasSearched(true);
+                      setSearchText(b);
                     }}
                     className="px-3 py-1 rounded-full text-xs font-medium bg-rose-50 text-brand-primary
                              hover:bg-rose-100 transition-colors border border-rose-100"
                   >
-                    {batch}
+                    {b}
                   </button>
                 )
               )}
@@ -257,7 +197,16 @@ export default function RecallSearch() {
           </div>
         </div>
 
-        {hasSearched && (
+        {searched && searchError && (
+          <EmptyState
+            type="search"
+            title="未找到批号"
+            description="请检查输入是否正确"
+            className="py-20"
+          />
+        )}
+
+        {searched && searchResult && (
           <div className="animate-slide-up space-y-8">
             <div className="card overflow-hidden">
               <div className="bg-gradient-to-r from-rose-500 via-rose-400 to-rose-300 px-6 py-4 text-white">
@@ -273,7 +222,7 @@ export default function RecallSearch() {
                     <div>
                       <div className="text-xs text-brand-text-muted">生产批号</div>
                       <div className="font-serif text-xl font-semibold text-brand-text">
-                        {mockBatchInfo.batchNo}
+                        {batch?.batchNo}
                       </div>
                     </div>
                   </div>
@@ -282,7 +231,7 @@ export default function RecallSearch() {
                     <div>
                       <div className="text-xs text-brand-text-muted">款式名称</div>
                       <div className="font-medium text-brand-text">
-                        {mockBatchInfo.dressName}
+                        {batch?.style}
                       </div>
                     </div>
                   </div>
@@ -290,7 +239,7 @@ export default function RecallSearch() {
                 <div>
                   <div className="text-xs text-brand-text-muted mb-1">生产数量</div>
                   <div className="text-2xl font-bold text-brand-primary">
-                    {mockBatchInfo.totalQuantity}
+                    {batch?.quantity ?? 0}
                     <span className="text-sm font-normal text-brand-text-muted ml-1">件</span>
                   </div>
                 </div>
@@ -300,7 +249,7 @@ export default function RecallSearch() {
                   </div>
                   <div className="text-2xl font-bold text-rose-600 flex items-center gap-2">
                     <Users className="w-5 h-5" />
-                    {mockBatchInfo.affectedQuantity}
+                    {searchResult.affectedCustomers}
                     <span className="text-sm font-normal text-brand-text-muted">
                       件/单
                     </span>
@@ -309,19 +258,19 @@ export default function RecallSearch() {
                 <div>
                   <div className="text-xs text-brand-text-muted mb-1">生产日期</div>
                   <div className="font-medium text-brand-text">
-                    {dayjs(mockBatchInfo.productionDate).format("YYYY年MM月DD日")}
+                    {dayjs(batch?.receivedDate).format("YYYY年MM月DD日")}
                   </div>
                 </div>
                 <div className="lg:col-span-2">
                   <div className="text-xs text-brand-text-muted mb-1">供应商</div>
                   <div className="font-medium text-brand-text">
-                    {mockBatchInfo.supplier}
+                    {batch?.supplier}
                   </div>
                 </div>
                 <div>
                   <div className="text-xs text-brand-text-muted mb-1">发现问题</div>
                   <div className="font-medium text-rose-600 text-sm">
-                    {mockBatchInfo.issue}
+                    {batch?.remark || "经检测该批次存在质量问题，建议召回处理"}
                   </div>
                 </div>
               </div>
@@ -334,14 +283,14 @@ export default function RecallSearch() {
                   受影响订单
                 </h2>
                 <span className="badge badge-danger">
-                  共 {mockAffectedOrders.length} 单
+                  共 {displayOrders.length} 单
                 </span>
               </div>
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-2 cursor-pointer text-sm">
                   <input
                     type="checkbox"
-                    checked={selectedOrders.length === mockAffectedOrders.length}
+                    checked={selectedOrders.length === displayOrders.length && displayOrders.length > 0}
                     onChange={handleSelectAll}
                     className="w-4 h-4 rounded border-rose-300 text-brand-primary
                              focus:ring-gold-400 cursor-pointer"
@@ -355,21 +304,21 @@ export default function RecallSearch() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {mockAffectedOrders.map((order) => {
-                const status = statusConfig[order.status];
-                const isSelected = selectedOrders.includes(order.id);
+              {displayOrders.map((order) => {
+                const status = statusConfig[mapStatus(order.recallStatus)];
+                const isSelected = selectedOrders.includes(order.orderId);
                 return (
                   <div
-                    key={order.id}
+                    key={order.orderId}
                     className={`card-hover p-5 cursor-pointer relative ${
                       isSelected ? "ring-2 ring-brand-primary ring-offset-2" : ""
                     }`}
-                    onClick={() => handleSelectOrder(order.id)}
+                    onClick={() => handleSelectOrder(order.orderId)}
                   >
                     <input
                       type="checkbox"
                       checked={isSelected}
-                      onChange={() => handleSelectOrder(order.id)}
+                      onChange={() => handleSelectOrder(order.orderId)}
                       onClick={(e) => e.stopPropagation()}
                       className="absolute top-4 right-4 w-4 h-4 rounded border-rose-300 text-brand-primary
                                focus:ring-gold-400 cursor-pointer z-10"
@@ -377,10 +326,10 @@ export default function RecallSearch() {
                     <div className="flex items-start justify-between mb-4 pr-6">
                       <div>
                         <div className="font-serif text-lg font-semibold text-brand-text">
-                          {order.coupleName}
+                          {order.customerName}
                         </div>
                         <div className="text-xs text-brand-text-muted mt-0.5">
-                          {order.orderNo}
+                          {order.orderId}
                         </div>
                       </div>
                       <span className={status.className}>{status.label}</span>
@@ -389,7 +338,7 @@ export default function RecallSearch() {
                     <div className="space-y-3">
                       <div className="flex items-center gap-3 text-sm">
                         <Phone className="w-4 h-4 text-brand-primary flex-shrink-0" />
-                        <span className="text-brand-text">{order.phone}</span>
+                        <span className="text-brand-text">{order.customerPhone}</span>
                       </div>
                       <div className="flex items-center gap-3 text-sm">
                         <Calendar className="w-4 h-4 text-gold-500 flex-shrink-0" />
@@ -400,15 +349,22 @@ export default function RecallSearch() {
                       <div className="flex items-center gap-3 text-sm">
                         <Calendar className="w-4 h-4 text-brand-text-muted flex-shrink-0" />
                         <span className="text-brand-text-muted">
-                          租期：{dayjs(order.rentalStart).format("MM/DD")} ~{" "}
-                          {dayjs(order.rentalEnd).format("MM/DD")}
+                          租期：{dayjs(order.rentalPeriod.start).format("MM/DD")} ~{" "}
+                          {dayjs(order.rentalPeriod.end).format("MM/DD")}
                         </span>
                       </div>
-                      <div className="flex items-center gap-3 text-sm pt-2 border-t border-rose-50">
-                        <Tag className="w-4 h-4 text-gold-600 flex-shrink-0" />
-                        <span className="font-mono text-xs text-gold-700 bg-gold-50 px-2 py-0.5 rounded">
-                          {order.rfid}
-                        </span>
+                      <div className="pt-2 border-t border-rose-50 space-y-1.5">
+                        {order.items.map((item, idx) => (
+                          <div key={idx} className="flex items-center gap-3 text-sm">
+                            <Tag className="w-4 h-4 text-gold-600 flex-shrink-0" />
+                            <span className="font-mono text-xs text-gold-700 bg-gold-50 px-2 py-0.5 rounded">
+                              {item.rfid}
+                            </span>
+                            <span className="text-xs text-brand-text-muted">
+                              {item.size}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -456,7 +412,7 @@ export default function RecallSearch() {
                   <label className="text-field-label">召回批次</label>
                 </div>
                 <div className="px-4 py-2.5 rounded-xl bg-rose-50 text-brand-primary font-medium">
-                  {mockBatchInfo.batchNo}
+                  {searchText.trim()}
                 </div>
               </div>
               <div>
@@ -498,7 +454,7 @@ export default function RecallSearch() {
               </button>
               <button
                 onClick={handleSubmitRecall}
-                disabled={!recallReason.trim() || isSubmitting}
+                disabled={!recallReason.trim() || isSubmitting || selectedOrders.length === 0}
                 className="btn-primary flex items-center gap-2 disabled:opacity-50"
               >
                 {isSubmitting ? (

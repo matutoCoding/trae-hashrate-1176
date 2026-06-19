@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import dayjs, { Dayjs } from 'dayjs';
 import {
   Calendar,
@@ -20,10 +20,10 @@ import {
   GripVertical,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { mockBatches, mockOccupancies, mockAppointments } from '@/data/mockData';
-import type { BatchItem, OccupancyBlock, DressBatch } from '../../shared/types';
+import type { BatchItem, OccupancyBlock, DressBatch, Appointment } from '../../shared/types';
 import { useToast } from '@/hooks/useToast';
 import { useNavigate } from 'react-router-dom';
+import useStore from '@/store/useStore';
 
 type ViewMode = 'month' | 'week' | 'day';
 type CellStatus = 'available' | 'fitting' | 'rental' | 'recall';
@@ -42,7 +42,7 @@ interface TooltipData {
   batch?: DressBatch;
   date?: Dayjs;
   occupancies: OccupancyBlock[];
-  appointments: typeof mockAppointments;
+  appointments: Appointment[];
 }
 
 interface DragState {
@@ -62,7 +62,17 @@ const CELL_COLORS: Record<CellStatus, { bg: string; border: string; label: strin
 export default function ScheduleCalendar() {
   const navigate = useNavigate();
   const toast = useToast();
-  const [currentDate, setCurrentDate] = useState<Dayjs>(dayjs('2025-06-15'));
+  const batches = useStore((s) => s.batches);
+  const occupancies = useStore((s) => s.occupancies);
+  const appointments = useStore((s) => s.appointments);
+  const customers = useStore((s) => s.customers);
+  const loadBatches = useStore((s) => s.loadBatches);
+  const loadSchedule = useStore((s) => s.loadSchedule);
+  const loadCustomers = useStore((s) => s.loadCustomers);
+  const setOccupancies = useStore((s) => s.setOccupancies);
+  const setAppointments = useStore((s) => s.setAppointments);
+
+  const [currentDate, setCurrentDate] = useState<Dayjs>(dayjs());
   const [viewMode, setViewMode] = useState<ViewMode>('week');
   const [filters, setFilters] = useState<FilterState>({
     styleKeyword: '',
@@ -85,15 +95,46 @@ export default function ScheduleCalendar() {
   const calendarRef = useRef<HTMLDivElement>(null);
   const hideTooltipTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const fetchScheduleData = useCallback(async (viewStart: Dayjs, viewEnd: Dayjs) => {
+    const startStr = viewStart.format('YYYY-MM-DD');
+    const endStr = viewEnd.format('YYYY-MM-DD');
+    const result = await loadSchedule(startStr, endStr);
+    if (result) {
+      setOccupancies(result.occupancyBlocks);
+      setAppointments(result.appointments);
+    }
+  }, [loadSchedule, setOccupancies, setAppointments]);
+
+  useEffect(() => {
+    loadBatches();
+    loadCustomers();
+  }, [loadBatches, loadCustomers]);
+
+  useEffect(() => {
+    let viewStart: Dayjs;
+    let viewEnd: Dayjs;
+    if (viewMode === 'day') {
+      viewStart = currentDate.startOf('day');
+      viewEnd = currentDate.endOf('day');
+    } else if (viewMode === 'week') {
+      viewStart = currentDate.startOf('week').subtract(1, 'week');
+      viewEnd = currentDate.endOf('week').add(1, 'week');
+    } else {
+      viewStart = currentDate.startOf('month').startOf('week').subtract(1, 'week');
+      viewEnd = currentDate.endOf('month').endOf('week').add(1, 'week');
+    }
+    fetchScheduleData(viewStart, viewEnd);
+  }, [currentDate, viewMode, fetchScheduleData]);
+
   const allItems = useMemo(() => {
     const items: (BatchItem & { batch: DressBatch })[] = [];
-    mockBatches.forEach((batch) => {
+    batches.forEach((batch) => {
       batch.items.forEach((item) => {
         items.push({ ...item, batch });
       });
     });
     return items;
-  }, []);
+  }, [batches]);
 
   const filteredItems = useMemo(() => {
     return allItems.filter((item) => {
@@ -141,11 +182,11 @@ export default function ScheduleCalendar() {
   };
 
   const navigateToday = () => {
-    setCurrentDate(dayjs('2025-06-20'));
+    setCurrentDate(dayjs());
   };
 
   const getCellOccupancies = (itemId: string, date: Dayjs): OccupancyBlock[] => {
-    return mockOccupancies.filter((occ) => {
+    return occupancies.filter((occ) => {
       if (occ.itemId !== itemId) return false;
       const occStart = dayjs(occ.startTime);
       const occEnd = dayjs(occ.endTime);
@@ -156,8 +197,8 @@ export default function ScheduleCalendar() {
     });
   };
 
-  const getCellAppointments = (itemId: string, date: Dayjs) => {
-    return mockAppointments.filter((apt) => {
+  const getCellAppointments = (itemId: string, date: Dayjs): Appointment[] => {
+    return appointments.filter((apt) => {
       const hasItem = apt.dressItems.some((d) => d.itemId === itemId);
       if (!hasItem && apt.type === 'fitting') {
         const aptStart = dayjs(apt.startTime);
@@ -179,15 +220,15 @@ export default function ScheduleCalendar() {
 
   const getCellStatus = (item: BatchItem, date: Dayjs): CellStatus => {
     if (item.status === 'recalled' || item.status === 'repairing') return 'recall';
-    const occupancies = getCellOccupancies(item.id, date);
-    if (occupancies.length > 0) {
-      const hasActive = occupancies.some((o) => o.status === 'active');
+    const cellOccupancies = getCellOccupancies(item.id, date);
+    if (cellOccupancies.length > 0) {
+      const hasActive = cellOccupancies.some((o) => o.status === 'active');
       if (hasActive) return 'rental';
     }
-    const appointments = getCellAppointments(item.id, date);
-    if (appointments.length > 0) {
-      const hasFitting = appointments.some((a) => a.type === 'fitting');
-      const hasRental = appointments.some((a) => a.type === 'rental');
+    const cellAppointments = getCellAppointments(item.id, date);
+    if (cellAppointments.length > 0) {
+      const hasFitting = cellAppointments.some((a) => a.type === 'fitting');
+      const hasRental = cellAppointments.some((a) => a.type === 'rental');
       if (hasRental) return 'rental';
       if (hasFitting) return 'fitting';
     }
@@ -296,9 +337,9 @@ export default function ScheduleCalendar() {
       if (item) {
         toast.success(
           '创建预约',
-          `已选中 ${item.batch.style}（${item.rfid}） ${start.format('MM-DD')} ~ ${end.format('MM-DD')}`,
+          `已选中 ${item.batch.style}（${item.rfid}） ${start!.format('MM-DD')} ~ ${end!.format('MM-DD')}`,
         );
-        setTimeout(() => navigate('/appointments/new'), 600);
+        setTimeout(() => navigate('/schedule/appointments/new'), 600);
       }
     } else {
       setDragState({ active: false, itemId: null, startDate: null, endDate: null });
@@ -316,7 +357,7 @@ export default function ScheduleCalendar() {
     if (!dragState.startDate || !dragState.endDate) return false;
     const s = dayjs.min(dragState.startDate, dragState.endDate);
     const e = dayjs.max(dragState.startDate, dragState.endDate);
-    return (date.isSame(s, 'day') || date.isAfter(s, 'day')) && (date.isSame(e, 'day') || date.isBefore(e, 'day'));
+    return (date.isSame(s!, 'day') || date.isAfter(s!, 'day')) && (date.isSame(e!, 'day') || date.isBefore(e!, 'day'));
   };
 
   const viewModeOptions: { key: ViewMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -348,7 +389,7 @@ export default function ScheduleCalendar() {
           <p className="page-subtitle">可视化查看与管理所有礼服的占用状态，支持拖拽快速创建预约</p>
         </div>
         <button
-          onClick={() => navigate('/appointments/new')}
+          onClick={() => navigate('/schedule/appointments/new')}
           className="btn-primary flex items-center gap-2"
         >
           <Plus className="w-4 h-4" />
@@ -385,7 +426,7 @@ export default function ScheduleCalendar() {
                   onChange={(e) => setFilters((f) => ({ ...f, batchId: e.target.value }))}
                 >
                   <option value="">全部批次</option>
-                  {mockBatches.map((b) => (
+                  {batches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.batchNo} · {b.style}
                     </option>
@@ -540,7 +581,7 @@ export default function ScheduleCalendar() {
                     礼服信息
                   </th>
                   {dateColumns.map((date, idx) => {
-                    const isToday = date.isSame(dayjs('2025-06-20'), 'day');
+                    const isToday = date.isSame(dayjs(), 'day');
                     const isWeekend = date.day() === 0 || date.day() === 6;
                     const notInMonth = viewMode === 'month' && !date.isSame(currentDate, 'month');
                     return (
@@ -778,8 +819,11 @@ export default function ScheduleCalendar() {
                               {dayjs(occ.startTime).format('MM-DD HH:mm')} ~{' '}
                               {dayjs(occ.endTime).format('MM-DD HH:mm')}
                             </div>
+                            <div className="text-[11px] text-brand-text-muted mt-0.5">
+                              订单号 {occ.orderIds && occ.orderIds.length > 0 ? occ.orderIds.join(', ') : '-'}
+                            </div>
                             {occ.source === 'merged' && (
-                              <div className="text-[10px] text-gold-600 mt-1">已合并档期</div>
+                              <div className="text-[10px] text-gold-600 mt-1">已合并档期 {occ.mergedFrom ? `（来源: ${occ.mergedFrom.length}段）` : ''}</div>
                             )}
                           </div>
                         ))}
