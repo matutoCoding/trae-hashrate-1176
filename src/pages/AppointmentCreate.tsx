@@ -28,9 +28,11 @@ import {
   Search,
   Filter,
   Ruler,
+  ExternalLink,
+  AlertTriangle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { DressBatch, BatchItem, Customer } from '../../shared/types';
+import type { DressBatch, BatchItem, Customer, Appointment, OccupancyBlock } from '../../shared/types';
 import { useToast } from '@/hooks/useToast';
 import { useNavigate } from 'react-router-dom';
 import useStore from '@/store/useStore';
@@ -74,6 +76,22 @@ interface MergeHint {
   gapDays: number;
 }
 
+interface ConflictInfo {
+  dressItemId: string;
+  rfid: string;
+  style: string;
+  size: string;
+  conflictType: 'occupancy' | 'appointment';
+  appointmentId?: string;
+  appointmentNo?: string;
+  customerName: string;
+  customerId: string;
+  startTime: string;
+  endTime: string;
+  overlapStart: string;
+  overlapEnd: string;
+}
+
 const DRESS_PRICE_MAP: Record<string, number> = {
   '鱼尾拖尾婚纱': 2000,
   '蓬蓬裙主纱': 1800,
@@ -88,8 +106,10 @@ export default function AppointmentCreate() {
   const batches = useStore((s) => s.batches);
   const customers = useStore((s) => s.customers);
   const occupancies = useStore((s) => s.occupancies);
+  const appointments = useStore((s) => s.appointments);
   const loadBatches = useStore((s) => s.loadBatches);
   const loadCustomers = useStore((s) => s.loadCustomers);
+  const loadSchedule = useStore((s) => s.loadSchedule);
   const createAppointment = useStore((s) => s.createAppointment);
   const createCustomer = useStore((s) => s.createCustomer);
 
@@ -112,12 +132,17 @@ export default function AppointmentCreate() {
   const [dressStyleFilter, setDressStyleFilter] = useState('');
   const [dressSizeFilter, setDressSizeFilter] = useState('');
   const [mergeHints, setMergeHints] = useState<MergeHint[]>([]);
+  const [conflicts, setConflicts] = useState<ConflictInfo[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     loadBatches();
     loadCustomers();
-  }, [loadBatches, loadCustomers]);
+    loadSchedule(
+      dayjs().subtract(3, 'month').format('YYYY-MM-DD'),
+      dayjs().add(12, 'month').format('YYYY-MM-DD'),
+    );
+  }, [loadBatches, loadCustomers, loadSchedule]);
 
   const allAvailableItems = useMemo(() => {
     const items: (BatchItem & { batch: DressBatch })[] = [];
@@ -190,47 +215,102 @@ export default function AppointmentCreate() {
 
   useEffect(() => {
     if (!startDate || !endDate || selectedDresses.length === 0) {
+      setConflicts([]);
       setMergeHints([]);
       return;
     }
     const hints: MergeHint[] = [];
+    const detectedConflicts: ConflictInfo[] = [];
     const rangeStart = dayjs(`${startDate}T${startTime}`);
     const rangeEnd = dayjs(`${endDate}T${endTime}`);
 
     selectedDresses.forEach((sd) => {
-      const adjacentOcc = occupancies.find((occ) => {
-        if (occ.itemId !== sd.item.id || occ.status !== 'active') return false;
+      occupancies.forEach((occ) => {
+        if (occ.itemId !== sd.item.id) return;
+        if (occ.status !== 'active') return;
         const occStart = dayjs(occ.startTime);
         const occEnd = dayjs(occ.endTime);
+        const overlapStart = rangeStart.isAfter(occStart) ? rangeStart : occStart;
+        const overlapEnd = rangeEnd.isBefore(occEnd) ? rangeEnd : occEnd;
+        if (overlapStart.isBefore(overlapEnd)) {
+          const relatedApt = appointments.find((a) => occ.orderIds.includes(a.id));
+          detectedConflicts.push({
+            dressItemId: sd.item.id,
+            rfid: sd.item.rfid,
+            style: sd.batch.style,
+            size: sd.item.size,
+            conflictType: 'occupancy',
+            appointmentId: relatedApt?.id,
+            appointmentNo: relatedApt?.orderNo,
+            customerName: occ.customerName,
+            customerId: occ.customerId,
+            startTime: occ.startTime,
+            endTime: occ.endTime,
+            overlapStart: overlapStart.toISOString(),
+            overlapEnd: overlapEnd.toISOString(),
+          });
+          return;
+        }
         const afterPrev = occEnd.add(1, 'day').isSame(rangeStart, 'day') ||
           (occEnd.isBefore(rangeStart, 'day') && rangeStart.diff(occEnd, 'day') <= 2);
         const beforeNext = rangeEnd.add(1, 'day').isSame(occStart, 'day') ||
           (rangeEnd.isBefore(occStart, 'day') && occStart.diff(rangeEnd, 'day') <= 2);
-        return afterPrev || beforeNext;
+        if (afterPrev || beforeNext) {
+          const isBefore = occEnd.isBefore(rangeStart, 'day');
+          const gap = isBefore ? rangeStart.diff(occEnd, 'day') : occStart.diff(rangeEnd, 'day');
+          hints.push({
+            visible: true,
+            itemId: sd.item.id,
+            rfid: sd.item.rfid,
+            style: sd.batch.style,
+            customerName: occ.customerName,
+            beforeStart: isBefore ? occStart.format('MM-DD') : rangeStart.format('MM-DD'),
+            beforeEnd: isBefore ? occEnd.format('MM-DD') : rangeEnd.format('MM-DD'),
+            newStart: isBefore ? rangeStart.format('MM-DD') : occStart.format('MM-DD'),
+            newEnd: isBefore ? rangeEnd.format('MM-DD') : occEnd.format('MM-DD'),
+            mergedStart: dayjs.min(occStart, rangeStart)!.format('MM-DD'),
+            mergedEnd: dayjs.max(occEnd, rangeEnd)!.format('MM-DD'),
+            gapDays: gap,
+          });
+        }
       });
-      if (adjacentOcc) {
-        const occStart = dayjs(adjacentOcc.startTime);
-        const occEnd = dayjs(adjacentOcc.endTime);
-        const isBefore = occEnd.isBefore(rangeStart, 'day');
-        const gap = isBefore ? rangeStart.diff(occEnd, 'day') : occStart.diff(rangeEnd, 'day');
-        hints.push({
-          visible: true,
-          itemId: sd.item.id,
-          rfid: sd.item.rfid,
-          style: sd.batch.style,
-          customerName: adjacentOcc.customerName,
-          beforeStart: isBefore ? occStart.format('MM-DD') : rangeStart.format('MM-DD'),
-          beforeEnd: isBefore ? occEnd.format('MM-DD') : rangeEnd.format('MM-DD'),
-          newStart: isBefore ? rangeStart.format('MM-DD') : occStart.format('MM-DD'),
-          newEnd: isBefore ? rangeEnd.format('MM-DD') : occEnd.format('MM-DD'),
-          mergedStart: dayjs.min(occStart, rangeStart)!.format('MM-DD'),
-          mergedEnd: dayjs.max(occEnd, rangeEnd)!.format('MM-DD'),
-          gapDays: gap,
-        });
-      }
+
+      appointments.forEach((apt) => {
+        if (apt.status !== 'confirmed' && apt.status !== 'pending') return;
+        const hasItem = apt.dressItems.some((d) => d.itemId === sd.item.id);
+        if (!hasItem) return;
+        const aptStart = dayjs(apt.startTime);
+        const aptEnd = dayjs(apt.endTime);
+        const overlapStart = rangeStart.isAfter(aptStart) ? rangeStart : aptStart;
+        const overlapEnd = rangeEnd.isBefore(aptEnd) ? rangeEnd : aptEnd;
+        if (overlapStart.isBefore(overlapEnd)) {
+          const alreadyListed = detectedConflicts.some(
+            (c) => c.dressItemId === sd.item.id && c.appointmentId === apt.id,
+          );
+          if (!alreadyListed) {
+            detectedConflicts.push({
+              dressItemId: sd.item.id,
+              rfid: sd.item.rfid,
+              style: sd.batch.style,
+              size: sd.item.size,
+              conflictType: 'appointment',
+              appointmentId: apt.id,
+              appointmentNo: apt.orderNo,
+              customerName: `${apt.customer.brideName || ''} & ${apt.customer.groomName || ''}`.trim(),
+              customerId: apt.customerId,
+              startTime: apt.startTime,
+              endTime: apt.endTime,
+              overlapStart: overlapStart.toISOString(),
+              overlapEnd: overlapEnd.toISOString(),
+            });
+          }
+        }
+      });
     });
+
     setMergeHints(hints);
-  }, [startDate, endDate, startTime, endTime, selectedDresses, occupancies]);
+    setConflicts(detectedConflicts);
+  }, [startDate, endDate, startTime, endTime, selectedDresses, occupancies, appointments]);
 
   const totalPrice = useMemo(() => {
     return selectedDresses.reduce((sum, d) => sum + d.price, 0);
@@ -285,6 +365,13 @@ export default function AppointmentCreate() {
     }
     if (aptType === 'rental' && selectedDresses.length === 0) {
       toast.error('信息不完整', '租赁预约请至少选择 1 件礼服');
+      return;
+    }
+    if (aptType === 'rental' && conflicts.length > 0) {
+      toast.error(
+        '档期冲突',
+        `检测到 ${conflicts.length} 处档期冲突，请调整礼服或时间后再提交`,
+      );
       return;
     }
 
@@ -725,6 +812,67 @@ export default function AppointmentCreate() {
             </button>
           </div>
         </div>
+
+        {conflicts.length > 0 && (
+          <div className="mb-5 space-y-2">
+            <div className="flex items-center gap-2 mb-3">
+              <AlertTriangle className="w-5 h-5 text-rose-500" />
+              <span className="font-semibold text-rose-700">检测到 {conflicts.length} 处档期冲突</span>
+            </div>
+            {conflicts.map((cf, idx) => (
+              <div
+                key={idx} className="p-4 rounded-xl bg-gradient-to-r from-rose-50 to-rose-50/50 border border-rose-200">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-500 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5 text-white" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                      <span className="font-semibold text-brand-text">{cf.style}（{cf.rfid}，{cf.size}码）</span>
+                      <span className={cn(
+                        'text-[10px] px-1.5 py-0.5 rounded-md font-medium',
+                        cf.conflictType === 'occupancy' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'
+                      )}>
+                        {cf.conflictType === 'occupancy' ? '已占用' : '已预约'}
+                      </span>
+                      {cf.appointmentNo && (
+                        <span className="text-xs text-brand-text-muted font-mono">#{cf.appointmentNo}</span>
+                      )}
+                    </div>
+                    <div className="text-sm text-brand-text-muted mb-1.5">
+                      与 <span className="font-medium text-brand-text">{cf.customerName}</span> 的订单冲突
+                    </div>
+                    <div className="text-xs text-brand-text-muted mb-2.5">
+                      对方档期：{dayjs(cf.startTime).format('YYYY-MM-DD HH:mm')} ~ {dayjs(cf.endTime).format('YYYY-MM-DD HH:mm')}
+                      {(() => {
+                        const dayDiff = dayjs(cf.overlapEnd).diff(dayjs(cf.overlapStart), 'day');
+                        const hourDiff = dayjs(cf.overlapEnd).diff(dayjs(cf.overlapStart), 'hour');
+                        return <span className="text-rose-500 mx-1">（重叠 {dayDiff > 0 ? dayDiff + ' 天' : hourDiff + ' 小时'}）</span>;
+                      })()}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg bg-white border border-rose-200 text-rose-400">
+                        <span className="w-2 h-2 rounded-full bg-rose-400" />
+                        我方 {dayjs(cf.overlapStart).format('MM-DD')} ~ {dayjs(cf.overlapEnd).format('MM-DD')} 重叠
+                      </div>
+                      {cf.appointmentId && (
+                        <button
+                          onClick={() => {
+                            navigate(`/schedule/appointments?highlight=${cf.appointmentId}`);
+                          }}
+                          className="btn-ghost py-1 px-2.5 text-xs inline-flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          查看冲突订单
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {mergeHints.length > 0 && (
           <div className="mb-5 space-y-2">

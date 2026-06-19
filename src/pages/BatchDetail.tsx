@@ -22,12 +22,22 @@ import {
   Radio,
   Link2,
   RefreshCcw,
+  ChevronDown,
+  ChevronUp,
+  PackagePlus,
+  CalendarCheck,
+  CalendarX,
+  AlertOctagon,
+  Undo2,
+  CheckCheck,
+  ExternalLink,
 } from 'lucide-react';
 import dayjs from 'dayjs';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import useStore from '@/store/useStore';
+import { cn } from '@/lib/utils';
 import EmptyState from '@/components/ui/EmptyState';
-import type { DressBatch, BatchItem, Appointment, Recall } from '../../shared/types';
+import type { DressBatch, BatchItem, Appointment, Recall, OccupancyBlock } from '../../shared/types';
 
 type BatchStatus = '待质检' | '在库' | '部分出库' | '已出库' | '已召回';
 type ItemStatus = '在库' | '已预约' | '租赁中' | '保养中' | '维修中' | '已售' | '已召回';
@@ -125,6 +135,41 @@ interface RecallItemView {
   status: '处理中' | '已完成' | '已撤销';
 }
 
+type ItemTimelineNodeType =
+  | 'inbound'
+  | 'reserve'
+  | 'rent'
+  | 'cancel'
+  | 'recall'
+  | 'return'
+  | 'repair';
+
+interface ItemTimelineNode {
+  id: string;
+  type: ItemTimelineNodeType;
+  time: string;
+  title: string;
+  description: string;
+  appointmentId?: string;
+  appointmentNo?: string;
+  occupancyId?: string;
+}
+
+const ITEM_TIMELINE_META: Record<ItemTimelineNodeType, {
+  label: string;
+  icon: typeof PackagePlus;
+  color: string;
+  bg: string;
+}> = {
+  inbound: { label: '入库', icon: PackagePlus, color: 'text-green-600 bg-green-100 border-green-200', bg: 'bg-green-500' },
+  reserve: { label: '预约', icon: CalendarCheck, color: 'text-blue-600 bg-blue-100 border-blue-200', bg: 'bg-blue-500' },
+  rent: { label: '出租', icon: Shirt, color: 'text-gold-600 bg-gold-100 border-gold-200', bg: 'bg-gold-500' },
+  cancel: { label: '取消', icon: CalendarX, color: 'text-rose-600 bg-rose-100 border-rose-200', bg: 'bg-rose-500' },
+  recall: { label: '召回', icon: AlertOctagon, color: 'text-amber-600 bg-amber-100 border-amber-200', bg: 'bg-amber-500' },
+  return: { label: '归还', icon: CheckCheck, color: 'text-emerald-600 bg-emerald-100 border-emerald-200', bg: 'bg-emerald-500' },
+  repair: { label: '维修', icon: Undo2, color: 'text-purple-600 bg-purple-100 border-purple-200', bg: 'bg-purple-500' },
+};
+
 function getStatusBadge(status: BatchStatus | ItemStatus | AppointmentItemView['status'] | RecallItemView['status']) {
   const styles: Record<string, string> = {
     待质检: 'badge-warning',
@@ -173,6 +218,7 @@ const tabs: { key: TabKey; label: string; icon: typeof ListChecks }[] = [
 
 export default function BatchDetail() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const {
     batches,
     loadBatches,
@@ -181,6 +227,8 @@ export default function BatchDetail() {
     loadAppointments,
     recalls,
     loadRecalls,
+    occupancies,
+    loadOccupancies,
     loading,
   } = useStore();
 
@@ -189,6 +237,7 @@ export default function BatchDetail() {
   const [activeTab, setActiveTab] = useState<TabKey>('items');
   const [itemStatusFilter, setItemStatusFilter] = useState<'' | ItemStatus>('');
   const [itemSearch, setItemSearch] = useState('');
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
 
   useEffect(() => {
     const loadData = async () => {
@@ -205,6 +254,9 @@ export default function BatchDetail() {
       if (recalls.length === 0) {
         loadRecalls();
       }
+      if (occupancies.length === 0) {
+        loadOccupancies();
+      }
       const found = batches.find((b) => b.id === id);
       if (found) {
         setBatch(found);
@@ -220,7 +272,7 @@ export default function BatchDetail() {
       }
     };
     loadData();
-  }, [id, batches, loadBatches, loadBatchById, appointments, loadAppointments, recalls, loadRecalls]);
+  }, [id, batches, loadBatches, loadBatchById, appointments, loadAppointments, recalls, loadRecalls, occupancies, loadOccupancies]);
 
   const items = useMemo(() => batch?.items ?? [], [batch]);
 
@@ -338,6 +390,124 @@ export default function BatchDetail() {
         status: mapRecallStatus(r.status),
       }));
   }, [batch, recalls]);
+
+  const getItemTimeline = useMemo(() => {
+    return (itemId: string): ItemTimelineNode[] => {
+      if (!batch) return [];
+      const nodes: ItemTimelineNode[] = [];
+      const item = items.find((i) => i.id === itemId);
+      if (!item) return [];
+
+      nodes.push({
+        id: `inbound-${itemId}`,
+        type: 'inbound',
+        time: batch.receivedDate,
+        title: '入库验收',
+        description: `批次 ${batch.batchNo}（${batch.style} ${item.size}）入库，RFID: ${item.rfid}`,
+      });
+
+      const itemAppointments = appointments.filter((apt) =>
+        apt.dressItems.some((d) => d.itemId === itemId)
+      );
+      const itemOccupancies = occupancies.filter((o) => o.itemId === itemId);
+
+      itemAppointments.forEach((apt) => {
+        const di = apt.dressItems.find((d) => d.itemId === itemId);
+        if (apt.status === 'cancelled') {
+          nodes.push({
+            id: `reserve-${apt.id}-${itemId}`,
+            type: 'reserve',
+            time: apt.createdAt ?? apt.startTime,
+            title: '创建预约',
+            description: `新人 ${apt.customer.brideName} & ${apt.customer.groomName} 预约，取 ${dayjs(apt.startTime).format('YYYY-MM-DD HH:mm')}，还 ${dayjs(apt.endTime).format('YYYY-MM-DD HH:mm')}`,
+            appointmentId: apt.id,
+            appointmentNo: apt.orderNo,
+          });
+          nodes.push({
+            id: `cancel-${apt.id}-${itemId}`,
+            type: 'cancel',
+            time: apt.cancelledAt ?? apt.endTime,
+            title: '预约取消',
+            description: `预约 ${apt.orderNo} 已取消，该单品档期释放`,
+            appointmentId: apt.id,
+            appointmentNo: apt.orderNo,
+          });
+        } else if (apt.status === 'completed') {
+          nodes.push({
+            id: `reserve-${apt.id}-${itemId}`,
+            type: 'reserve',
+            time: apt.createdAt ?? apt.startTime,
+            title: '创建预约',
+            description: `新人 ${apt.customer.brideName} & ${apt.customer.groomName} 预约成功`,
+            appointmentId: apt.id,
+            appointmentNo: apt.orderNo,
+          });
+          nodes.push({
+            id: `rent-${apt.id}-${itemId}`,
+            type: 'rent',
+            time: apt.startTime,
+            title: '礼服出租',
+            description: `交付新人 ${apt.customer.brideName} & ${apt.customer.groomName}，预约号 ${apt.orderNo}`,
+            appointmentId: apt.id,
+            appointmentNo: apt.orderNo,
+          });
+          nodes.push({
+            id: `return-${apt.id}-${itemId}`,
+            type: 'return',
+            time: apt.endTime,
+            title: '归还入库',
+            description: `从预约 ${apt.orderNo} 归还，已完成质检并重新入库`,
+            appointmentId: apt.id,
+            appointmentNo: apt.orderNo,
+          });
+        } else {
+          nodes.push({
+            id: `reserve-${apt.id}-${itemId}`,
+            type: 'reserve',
+            time: apt.createdAt ?? apt.startTime,
+            title: apt.status === 'confirmed' ? '已确认预约' : '创建预约',
+            description: `新人 ${apt.customer.brideName} & ${apt.customer.groomName}，取 ${dayjs(apt.startTime).format('YYYY-MM-DD HH:mm')}，还 ${dayjs(apt.endTime).format('YYYY-MM-DD HH:mm')}`,
+            appointmentId: apt.id,
+            appointmentNo: apt.orderNo,
+          });
+          if (dayjs().isSameOrAfter(apt.startTime) && apt.status === 'confirmed') {
+            nodes.push({
+              id: `rent-${apt.id}-${itemId}`,
+              type: 'rent',
+              time: apt.startTime,
+              title: '礼服出租中',
+              description: `当前正在 ${apt.customer.brideName} & ${apt.customer.groomName} 处使用中`,
+              appointmentId: apt.id,
+              appointmentNo: apt.orderNo,
+            });
+          }
+        }
+      });
+
+      itemOccupancies.forEach((occ) => {
+        if (occ.status !== 'active' && occ.status !== 'merged') return;
+        if (nodes.some((n) => n.occupancyId === occ.id)) return;
+      });
+
+      recalls.forEach((recall) => {
+        if (recall.batchNo !== batch.batchNo) return;
+        const hit = recall.affectedOrders.some((o) =>
+          o.items.some((i) => i.itemId === itemId)
+        );
+        if (!hit) return;
+        nodes.push({
+          id: `recall-${recall.id}-${itemId}`,
+          type: 'recall',
+          time: recall.createdAt,
+          title: '批次召回',
+          description: `召回原因：${recall.reason}，当前状态：${mapRecallStatus(recall.status)}`,
+        });
+      });
+
+      nodes.sort((a, b) => dayjs(a.time).valueOf() - dayjs(b.time).valueOf());
+      return nodes;
+    };
+  }, [batch, items, appointments, occupancies, recalls]);
 
   if (notFound) {
     return (
@@ -660,6 +830,7 @@ export default function BatchDetail() {
                 <table className="w-full">
                   <thead className="table-header">
                     <tr>
+                      <th className="table-th w-10"></th>
                       <th className="table-th">#</th>
                       <th className="table-th">RFID 标签</th>
                       <th className="table-th">尺码</th>
@@ -670,7 +841,7 @@ export default function BatchDetail() {
                   <tbody>
                     {filteredItems.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="table-td text-center py-12">
+                        <td colSpan={6} className="table-td text-center py-12">
                           <div className="flex flex-col items-center gap-2 text-brand-text-muted">
                             <Shirt className="w-10 h-10 opacity-30" />
                             <p>暂无匹配的单品</p>
@@ -678,33 +849,125 @@ export default function BatchDetail() {
                         </td>
                       </tr>
                     ) : (
-                      filteredItems.map((item, idx) => (
-                        <tr key={item.id} className="table-tr">
-                          <td className="table-td text-brand-text-muted">{idx + 1}</td>
-                          <td className="table-td">
-                            <div className="flex items-center gap-2">
-                              <Radio className="w-3.5 h-3.5 text-brand-accent" />
-                              <span className="font-mono text-sm">{item.rfid}</span>
-                              <button
-                                className="p-1 -m-1 text-gray-400 hover:text-brand-primary transition-colors"
-                                onClick={() => navigator.clipboard?.writeText(item.rfid)}
-                              >
-                                <Copy className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </td>
-                          <td className="table-td">
-                            <span className="badge-gold">{item.size}</span>
-                          </td>
-                          <td className="table-td">{getStatusBadge(mapItemStatus(item.status))}</td>
-                          <td className="table-td text-right">
-                            <button className="btn-ghost py-1.5 px-3 text-xs inline-flex items-center gap-1">
-                              查看详情
-                              <ChevronRight className="w-3 h-3" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))
+                      filteredItems.map((item, idx) => {
+                        const isExpanded = expandedItemId === item.id;
+                        const timeline = getItemTimeline(item.id);
+                        return (
+                          <>
+                            <tr key={item.id} className={cn('table-tr', isExpanded && 'bg-rose-50/50')}>
+                              <td className="table-td w-10">
+                                <button
+                                  className="p-1 rounded-lg hover:bg-rose-100 text-brand-text-muted hover:text-brand-primary transition-colors"
+                                  onClick={() => setExpandedItemId(isExpanded ? null : item.id)}
+                                >
+                                  {isExpanded
+                                    ? <ChevronUp className="w-4 h-4" />
+                                    : <ChevronDown className="w-4 h-4" />}
+                                </button>
+                              </td>
+                              <td className="table-td text-brand-text-muted">{idx + 1}</td>
+                              <td className="table-td">
+                                <div className="flex items-center gap-2">
+                                  <Radio className="w-3.5 h-3.5 text-brand-accent" />
+                                  <span className="font-mono text-sm">{item.rfid}</span>
+                                  <button
+                                    className="p-1 -m-1 text-gray-400 hover:text-brand-primary transition-colors"
+                                    onClick={() => navigator.clipboard?.writeText(item.rfid)}
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="table-td">
+                                <span className="badge-gold">{item.size}</span>
+                              </td>
+                              <td className="table-td">{getStatusBadge(mapItemStatus(item.status))}</td>
+                              <td className="table-td text-right">
+                                <button
+                                  className="btn-ghost py-1.5 px-3 text-xs inline-flex items-center gap-1"
+                                  onClick={() => setExpandedItemId(isExpanded ? null : item.id)}
+                                >
+                                  {isExpanded ? '收起流向' : '查看流向'}
+                                  {isExpanded
+                                    ? <ChevronUp className="w-3 h-3" />
+                                    : <ChevronRight className="w-3 h-3" />}
+                                </button>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${item.id}-expanded`} className="table-tr bg-rose-50/30">
+                                <td colSpan={6} className="table-td py-4 pl-10 pr-6">
+                                  <div className="relative pl-6">
+                                    <div className="absolute left-[7px] top-1.5 bottom-1.5 w-px bg-gradient-to-b from-rose-200 via-gold-200 to-transparent" />
+                                    {timeline.length === 0 ? (
+                                      <div className="text-sm text-brand-text-muted py-2">暂无流向记录</div>
+                                    ) : (
+                                      <div className="space-y-4">
+                                        {timeline.map((node) => {
+                                          const meta = ITEM_TIMELINE_META[node.type];
+                                          const Icon = meta.icon;
+                                          return (
+                                            <div key={node.id} className="relative">
+                                              <div className={`timeline-dot border-2 ${meta.color}`}>
+                                                <div className="w-full h-full flex items-center justify-center">
+                                                  <Icon className="w-3.5 h-3.5" />
+                                                </div>
+                                              </div>
+                                              <div className="card p-4 ml-4 hover:shadow-card-hover transition-shadow">
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2 flex-wrap">
+                                                  <div className="flex items-center gap-2 flex-wrap">
+                                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${meta.color}`}>
+                                                      <Icon className="w-3 h-3" />
+                                                      {meta.label}
+                                                    </span>
+                                                    <span className="font-medium text-brand-text">{node.title}</span>
+                                                    {node.appointmentNo && (
+                                                      <span className="inline-flex items-center gap-1 text-[11px] text-brand-text-muted font-mono">
+                                                        <FileTextIcon className="w-3 h-3" />
+                                                        {node.appointmentNo}
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  <div className="flex items-center gap-1.5 text-xs text-brand-text-muted">
+                                                    <Clock className="w-3 h-3" />
+                                                    {dayjs(node.time).format('YYYY-MM-DD HH:mm:ss')}
+                                                  </div>
+                                                </div>
+                                                <p className="text-sm text-brand-text-muted mb-3">{node.description}</p>
+                                                {node.appointmentId && (
+                                                  <div className="flex items-center gap-2 flex-wrap">
+                                                    <button
+                                                      onClick={() => navigate(`/schedule/appointments?highlight=${node.appointmentId}`)}
+                                                      className="btn-secondary py-1 px-3 text-[11px] inline-flex items-center gap-1"
+                                                    >
+                                                      <FileTextIcon className="w-3 h-3" />
+                                                      跳转到预约单
+                                                      <ExternalLink className="w-2.5 h-2.5" />
+                                                    </button>
+                                                    <button
+                                                      onClick={() => navigate(`/occupancy?customer=${encodeURIComponent(
+                                                        appointments.find((a) => a.id === node.appointmentId)?.customerId ?? ''
+                                                      )}`)}
+                                                      className="btn-ghost py-1 px-3 text-[11px] inline-flex items-center gap-1"
+                                                    >
+                                                      <CalendarDays className="w-3 h-3" />
+                                                      查看占用段
+                                                    </button>
+                                                  </div>
+                                                )}
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

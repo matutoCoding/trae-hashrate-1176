@@ -21,12 +21,20 @@ import {
   DollarSign,
   FileText,
   Radio,
+  Shirt,
+  Users,
+  Layers,
+  CalendarDays,
+  ExternalLink,
+  ChevronRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Modal from "@/components/ui/Modal";
 import { useToast } from "@/hooks/useToast";
 import { useStore } from "@/store/useStore";
-import type { OccupancyBlock } from "../../shared/types";
+import type { OccupancyBlock, Appointment } from "../../shared/types";
+
+type ViewMode = 'byDress' | 'byCustomer';
 
 const SPLIT_REASONS = [
   "客户临时改期",
@@ -99,6 +107,8 @@ export default function OccupancyOverview() {
     loadOccupancies,
     batches,
     loadBatches,
+    appointments,
+    loadAppointments,
     mergeOccupancies,
     splitOccupancy,
     loading,
@@ -107,6 +117,7 @@ export default function OccupancyOverview() {
   const [filterBatchId, setFilterBatchId] = useState<string>("all");
   const [filterSize, setFilterSize] = useState<string>("all");
   const [filterStyle, setFilterStyle] = useState<string>("all");
+  const [viewMode, setViewMode] = useState<ViewMode>('byDress');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [hoveredBlock, setHoveredBlock] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -127,13 +138,15 @@ export default function OccupancyOverview() {
   const [mergeModalOpen, setMergeModalOpen] = useState(false);
   const [submittingMerge, setSubmittingMerge] = useState(false);
   const [mergeValidateError, setMergeValidateError] = useState<string | null>(null);
+  const [mergeBackendError, setMergeBackendError] = useState<string | null>(null);
 
   const toastRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     loadOccupancies();
     loadBatches();
-  }, [loadOccupancies, loadBatches]);
+    loadAppointments();
+  }, [loadOccupancies, loadBatches, loadAppointments]);
 
   const dressRows = useMemo(() => buildDressRows(batches), [batches]);
   const allStyles = useMemo(() => {
@@ -352,6 +365,7 @@ export default function OccupancyOverview() {
     const occupancyIds = [...selectedIds];
 
     setSubmittingMerge(true);
+    setMergeBackendError(null);
     try {
       const result = await mergeOccupancies({
         itemId,
@@ -368,10 +382,12 @@ export default function OccupancyOverview() {
         setMergeModalOpen(false);
         clearSelection();
       } else {
-        toast.error("合并失败（后端校验）", "返回结果为空");
+        setMergeBackendError("后端返回结果为空，请稍后重试");
       }
     } catch (e: any) {
-      toast.error("合并失败（后端校验）", e.message || "未知错误");
+      const msg = e.message || "未知错误";
+      setMergeBackendError(msg);
+      toast.error("合并失败", msg);
     } finally {
       setSubmittingMerge(false);
     }
@@ -380,6 +396,64 @@ export default function OccupancyOverview() {
   const selectedBlocks = Array.from(selectedIds)
     .map((id) => occupancies.find((b) => b.id === id))
     .filter(Boolean) as OccupancyBlock[];
+
+  const customerGroups = useMemo(() => {
+    const groups: Record<string, {
+      customerId: string;
+      customerName: string;
+      occupancies: OccupancyBlock[];
+      appointments: Appointment[];
+      minStart: string;
+      maxEnd: string;
+    }> = {};
+
+    occupancies.filter((o) => o.status === 'active').forEach((occ) => {
+      if (!groups[occ.customerId]) {
+        groups[occ.customerId] = {
+          customerId: occ.customerId,
+          customerName: occ.customerName,
+          occupancies: [],
+          appointments: [],
+          minStart: occ.startTime,
+          maxEnd: occ.endTime,
+        };
+      }
+      groups[occ.customerId].occupancies.push(occ);
+      if (dayjs(occ.startTime).isBefore(groups[occ.customerId].minStart)) {
+        groups[occ.customerId].minStart = occ.startTime;
+      }
+      if (dayjs(occ.endTime).isAfter(groups[occ.customerId].maxEnd)) {
+        groups[occ.customerId].maxEnd = occ.endTime;
+      }
+    });
+
+    appointments.forEach((apt) => {
+      if (apt.status === 'cancelled') return;
+      if (!groups[apt.customerId]) {
+        groups[apt.customerId] = {
+          customerId: apt.customerId,
+          customerName: `${apt.customer.brideName} & ${apt.customer.groomName}`.trim(),
+          occupancies: [],
+          appointments: [],
+          minStart: apt.startTime,
+          maxEnd: apt.endTime,
+        };
+      }
+      if (!groups[apt.customerId].appointments.find((a) => a.id === apt.id)) {
+        groups[apt.customerId].appointments.push(apt);
+      }
+      if (dayjs(apt.startTime).isBefore(groups[apt.customerId].minStart)) {
+        groups[apt.customerId].minStart = apt.startTime;
+      }
+      if (dayjs(apt.endTime).isAfter(groups[apt.customerId].maxEnd)) {
+        groups[apt.customerId].maxEnd = apt.endTime;
+      }
+    });
+
+    return Object.values(groups)
+      .filter((g) => g.occupancies.length > 0 || g.appointments.length > 0)
+      .sort((a, b) => dayjs(a.minStart).valueOf() - dayjs(b.minStart).valueOf());
+  }, [occupancies, appointments]);
 
   return (
     <div className="page-container max-w-[1800px] mx-auto" ref={toastRef}>
@@ -400,6 +474,32 @@ export default function OccupancyOverview() {
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
+          <div className="inline-flex rounded-xl p-1 bg-rose-50/60 border border-rose-100">
+            <button
+              onClick={() => setViewMode('byDress')}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all',
+                viewMode === 'byDress'
+                  ? 'bg-white shadow-card text-brand-primary'
+                  : 'text-brand-text-muted hover:text-brand-primary hover:bg-white/50',
+              )}
+            >
+              <Shirt className="w-4 h-4" />
+              按礼服视图
+            </button>
+            <button
+              onClick={() => setViewMode('byCustomer')}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all',
+                viewMode === 'byCustomer'
+                  ? 'bg-white shadow-card text-brand-primary'
+                  : 'text-brand-text-muted hover:text-brand-primary hover:bg-white/50',
+              )}
+            >
+              <Users className="w-4 h-4" />
+              按新人视图
+            </button>
+          </div>
           <button
             onClick={() => navigate("/occupancy/history")}
             className="btn-secondary inline-flex items-center gap-2"
@@ -410,7 +510,10 @@ export default function OccupancyOverview() {
           <div className="flex flex-col gap-1">
             <button
               disabled={mergeDisabled}
-              onClick={() => setMergeModalOpen(true)}
+              onClick={() => {
+                setMergeBackendError(null);
+                setMergeModalOpen(true);
+              }}
               className="btn-primary inline-flex items-center gap-2"
               title={mergeTooltip}
             >
@@ -532,6 +635,7 @@ export default function OccupancyOverview() {
         </div>
       </div>
 
+      {viewMode === 'byDress' && (
       <div className="card p-0 overflow-hidden">
         <div className="flex">
           <div className="w-64 shrink-0 border-r border-rose-50 bg-gradient-to-b from-rose-50/40 to-transparent">
@@ -740,6 +844,129 @@ export default function OccupancyOverview() {
           </div>
         </div>
       </div>
+      )}
+
+      {viewMode === 'byCustomer' && (
+        <div className="space-y-5">
+          {customerGroups.length === 0 ? (
+            <div className="card p-12 text-center">
+              <Users className="w-12 h-12 text-brand-text-muted/40 mx-auto mb-3" />
+              <div className="text-base font-semibold text-brand-text mb-1">暂无新人档期</div>
+              <div className="text-sm text-brand-text-muted">切换到「按礼服视图」查看具体礼服排期</div>
+            </div>
+          ) : (
+            customerGroups.map((group) => {
+              const totalDays = dayjs(group.maxEnd).diff(group.minStart, 'day') + 1;
+              const hasMismatch = group.occupancies.length > 1 && new Set(
+                group.occupancies.map((o) => `${dayjs(o.startTime).format('YYYY-MM-DD')}-${dayjs(o.endTime).format('YYYY-MM-DD')}`)
+              ).size > 1;
+              return (
+                <div key={group.customerId} className="card overflow-hidden animate-fade-in">
+                  <div className="px-6 py-4 border-b border-rose-50 bg-gradient-to-r from-rose-50/50 to-gold-50/40 flex items-center justify-between gap-4 flex-wrap">
+                    <div className="flex items-center gap-4">
+                      <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-200 to-gold-200 flex items-center justify-center shadow-card">
+                        <Users className="w-6 h-6 text-brand-primary" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-lg font-bold text-brand-text">{group.customerName}</h3>
+                          {hasMismatch && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[11px] font-semibold border border-amber-200">
+                              <AlertCircle className="w-3 h-3" />
+                              取还周期不一致
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-brand-text-muted mt-0.5 flex items-center gap-3">
+                          <span className="inline-flex items-center gap-1">
+                            <CalendarDays className="w-3 h-3 text-gold-500" />
+                            {dayjs(group.minStart).format('YYYY-MM-DD')} ~ {dayjs(group.maxEnd).format('YYYY-MM-DD')}
+                          </span>
+                          <span>共 {totalDays} 天</span>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Shirt className="w-3 h-3 text-rose-400" />
+                            {group.occupancies.length} 件礼服
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => navigate(`/schedule/appointments?customer=${encodeURIComponent(group.customerId)}`)}
+                        className="btn-secondary text-sm inline-flex items-center gap-1.5"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        关联预约列表
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="divide-y divide-rose-50/70">
+                    {group.occupancies.length === 0 ? (
+                      <div className="px-6 py-8 text-center text-sm text-brand-text-muted">暂无活跃占用</div>
+                    ) : (
+                      group.occupancies.map((occ) => {
+                        const sameAsGroup =
+                          dayjs(occ.startTime).isSame(group.minStart, 'day') &&
+                          dayjs(occ.endTime).isSame(group.maxEnd, 'day');
+                        return (
+                          <div key={occ.id} className="px-6 py-3.5 flex items-center gap-4 hover:bg-rose-50/40 transition-colors">
+                            <div className="w-20 shrink-0 text-[11px] text-gold-600 font-mono font-semibold">
+                              {occ.rfid}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2 mb-1">
+                                <span className="text-sm font-semibold text-brand-text">{occ.styleName}</span>
+                                <span className="text-xs px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-medium">{occ.size}</span>
+                                {!sameAsGroup && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-600 text-[11px] font-medium border border-amber-100">
+                                    档期不同
+                                  </span>
+                                )}
+                                {occ.source === 'merged' && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-semibold border border-rose-200">
+                                    <Link className="w-3 h-3" />
+                                    已合并
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3 text-xs text-brand-text-muted">
+                                <span className="inline-flex items-center gap-1">
+                                  <Calendar className="w-3 h-3 text-gold-500" />
+                                  {dayjs(occ.startTime).format('YYYY-MM-DD HH:mm')} ~ {dayjs(occ.endTime).format('YYYY-MM-DD HH:mm')}
+                                </span>
+                                {occ.orderIds.length > 0 && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <FileText className="w-3 h-3 text-rose-400" />
+                                    关联 {occ.orderIds.length} 个预约
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              onClick={() => {
+                                if (occ.orderIds.length > 0) {
+                                  navigate(`/schedule/appointments?highlight=${occ.orderIds[0]}`);
+                                }
+                              }}
+                              disabled={occ.orderIds.length === 0}
+                              className="btn-ghost text-xs inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              查看预约
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
 
       {contextMenu && (
         <div
@@ -1058,6 +1285,16 @@ export default function OccupancyOverview() {
                 <div>
                   <div className="text-sm font-semibold text-rose-700">无法执行合并</div>
                   <div className="text-xs text-rose-600 mt-1">{mergeValidateError}</div>
+                </div>
+              </div>
+            )}
+
+            {mergeBackendError && (
+              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-sm font-semibold text-rose-700">合并失败</div>
+                  <div className="text-xs text-rose-600 mt-1">{mergeBackendError}</div>
                 </div>
               </div>
             )}

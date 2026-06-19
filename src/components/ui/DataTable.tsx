@@ -35,6 +35,7 @@ export interface DataTableProps<T> {
   pageSizeOptions?: number[];
   showPageInfo?: boolean;
   rowClassName?: (row: T, index: number) => string;
+  rowAttrs?: (row: T, index: number) => Record<string, string | number>;
   onRowClick?: (row: T, index: number) => void;
   selectable?: boolean;
   selectedKeys?: (string | number)[];
@@ -62,6 +63,7 @@ export default function DataTable<T extends Record<string, unknown>>({
   pageSizeOptions = [10, 20, 50, 100],
   showPageInfo = true,
   rowClassName,
+  rowAttrs,
   onRowClick,
   selectable = false,
   selectedKeys = [],
@@ -240,6 +242,7 @@ export default function DataTable<T extends Record<string, unknown>>({
                 const globalIndex = (safeCurrentPage - 1) * pageSize + pageIndex;
                 const key = getRowKey(row, globalIndex);
                 const isSelected = resolvedSelected.includes(key);
+                const attrs = rowAttrs?.(row, globalIndex) ?? {};
                 return (
                   <tr
                     key={key}
@@ -250,6 +253,7 @@ export default function DataTable<T extends Record<string, unknown>>({
                       isSelected && "bg-gold-50/50 hover:bg-gold-50",
                       rowClassName?.(row, globalIndex)
                     )}
+                    {...attrs}
                     onClick={() => onRowClick?.(row, globalIndex)}
                   >
                     {selectable && (

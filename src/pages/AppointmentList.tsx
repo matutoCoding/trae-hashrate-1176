@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import {
   ClipboardList,
@@ -38,9 +39,13 @@ type StatusFilter = '' | Appointment['status'];
 export default function AppointmentList() {
   const navigate = useNavigate();
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const appointments = useStore((s) => s.appointments);
   const loadAppointments = useStore((s) => s.loadAppointments);
   const cancelAppointment = useStore((s) => s.cancelAppointment);
+  const highlightId = searchParams.get('highlight');
+  const customerFilter = searchParams.get('customer');
+  const tableRef = useRef<HTMLDivElement>(null);
 
   const [keyword, setKeyword] = useState('');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('');
@@ -57,6 +62,29 @@ export default function AppointmentList() {
     loadAppointments();
   }, [loadAppointments]);
 
+  useEffect(() => {
+    if (highlightId && appointments.length > 0) {
+      const idx = appointments.findIndex((a) => a.id === highlightId);
+      if (idx >= 0) {
+        const targetPage = Math.floor(idx / pageSize) + 1;
+        if (targetPage !== currentPage) {
+          setCurrentPage(targetPage);
+        }
+        setTimeout(() => {
+          const el = document.querySelector(`[data-apt-id="${highlightId}"]`);
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }, 200);
+        setTimeout(() => {
+          searchParams.delete('highlight');
+          setSearchParams(searchParams, { replace: true });
+        }, 3000);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlightId, appointments.length, pageSize]);
+
   const filteredAppointments = useMemo(() => {
     return appointments.filter((apt) => {
       const searchLower = keyword.toLowerCase().trim();
@@ -68,6 +96,7 @@ export default function AppointmentList() {
         apt.orderNo.toLowerCase().includes(searchLower);
       const matchType = typeFilter === '' || apt.type === typeFilter;
       const matchStatus = statusFilter === '' || apt.status === statusFilter;
+      const matchCustomer = customerFilter === null || apt.customerId === customerFilter;
       let matchDate = true;
       if (dateFrom) {
         matchDate = matchDate && dayjs(apt.startTime).isSameOrAfter(dayjs(dateFrom), 'day');
@@ -75,9 +104,9 @@ export default function AppointmentList() {
       if (dateTo) {
         matchDate = matchDate && dayjs(apt.startTime).isSameOrBefore(dayjs(dateTo), 'day');
       }
-      return matchKeyword && matchType && matchStatus && matchDate;
+      return matchKeyword && matchType && matchStatus && matchDate && matchCustomer;
     });
-  }, [appointments, keyword, typeFilter, statusFilter, dateFrom, dateTo]);
+  }, [appointments, keyword, typeFilter, statusFilter, dateFrom, dateTo, customerFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAppointments.length / pageSize));
 
@@ -532,6 +561,15 @@ export default function AppointmentList() {
           emptyDescription="尝试调整筛选条件或点击右上角「新增预约」创建新预约"
           emptyType="search"
           onRowClick={(row) => handleView(row as unknown as Appointment)}
+          rowAttrs={(row) => ({
+            'data-apt-id': (row as unknown as Appointment).id,
+            ...(highlightId === (row as unknown as Appointment).id
+              ? { 'style': 'animation: highlight 3s ease-out' }
+              : {}),
+          })}
+          rowClassName={(row) =>
+            highlightId === (row as unknown as Appointment).id ? 'ring-2 ring-gold-400 ring-offset-2' : ''
+          }
         />
       </div>
 
