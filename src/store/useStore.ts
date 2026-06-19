@@ -397,6 +397,7 @@ export const useStore = create<AppStore>((set, get) => ({
             a.id === id ? data : a,
           ),
         }));
+        await get().loadOccupancies();
       }
       return data || undefined;
     } catch (error) {

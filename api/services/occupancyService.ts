@@ -19,15 +19,67 @@ export const areAdjacent = (
   const start2 = dayjs(block2.startTime);
 
   let gap: number;
-  if (end1.isBefore(start2)) {
+  if (end1.isBefore(start2) || end1.isSame(start2)) {
     gap = start2.diff(end1, 'hour', true);
-  } else if (end2.isBefore(start1)) {
+  } else if (end2.isBefore(start1) || end2.isSame(start1)) {
     gap = start1.diff(end2, 'hour', true);
   } else {
-    return true;
+    return false;
   }
 
-  return gap <= maxGapHours;
+  return gap <= maxGapHours && gap >= 0;
+};
+
+export const checkMergeValidity = (
+  blocks: OccupancyBlock[],
+  maxGapHours: number = 24,
+): { valid: boolean; error?: string } => {
+  if (blocks.length < 2) {
+    return { valid: false, error: '至少需要2个占用块才能合并' };
+  }
+
+  const firstItemId = blocks[0].itemId;
+  const firstCustomerId = blocks[0].customerId;
+
+  if (blocks.some((b) => b.itemId !== firstItemId)) {
+    return { valid: false, error: '所有占用块必须属于同一件礼服（itemId 不一致）' };
+  }
+  if (blocks.some((b) => b.customerId !== firstCustomerId)) {
+    return { valid: false, error: '所有占用块必须属于同一对新人（customerId 不一致）' };
+  }
+  if (blocks.some((b) => b.status !== 'active')) {
+    return { valid: false, error: '只能合并活跃状态的占用块' };
+  }
+
+  const sorted = [...blocks].sort((a, b) =>
+    dayjs(a.startTime).valueOf() - dayjs(b.startTime).valueOf(),
+  );
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const curr = sorted[i];
+    const next = sorted[i + 1];
+    const currEnd = dayjs(curr.endTime);
+    const nextStart = dayjs(next.startTime);
+
+    if (nextStart.isBefore(currEnd)) {
+      return {
+        valid: false,
+        error: `第 ${i + 1} 段与第 ${i + 2} 段时间重叠，不允许合并（${currEnd.format(
+          'MM-DD HH:mm',
+        )} → ${nextStart.format('MM-DD HH:mm')} 重叠）`,
+      };
+    }
+
+    const gap = nextStart.diff(currEnd, 'hour', true);
+    if (gap > maxGapHours) {
+      return {
+        valid: false,
+        error: `第 ${i + 1} 段与第 ${i + 2} 段相隔 ${gap.toFixed(1)} 小时，超过 ${maxGapHours} 小时最大间隔，不能合并`,
+      };
+    }
+  }
+
+  return { valid: true };
 };
 
 export const findAdjacentGroups = (
@@ -81,16 +133,9 @@ export const mergeOccupancies = (
     throw new Error('至少需要2个占用块才能合并');
   }
 
-  if (blocks.some((b) => b.itemId !== itemId)) {
-    throw new Error('所有占用块必须属于同一件礼服');
-  }
-
-  if (blocks.some((b) => b.customerId !== customerId)) {
-    throw new Error('所有占用块必须属于同一个客户');
-  }
-
-  if (blocks.some((b) => b.status !== 'active')) {
-    throw new Error('只能合并活跃状态的占用块');
+  const validity = checkMergeValidity(blocks);
+  if (!validity.valid) {
+    throw new Error(validity.error || '合并校验失败');
   }
 
   const sortedBlocks = [...blocks].sort((a, b) =>

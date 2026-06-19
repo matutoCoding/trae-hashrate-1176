@@ -252,7 +252,8 @@ export default function BatchList() {
                 <th className="table-th">批号</th>
                 <th className="table-th">款式</th>
                 <th className="table-th">供应商</th>
-                <th className="table-th">数量</th>
+                <th className="table-th">总数</th>
+                <th className="table-th">质检结果</th>
                 <th className="table-th">效期</th>
                 <th className="table-th">状态</th>
                 <th className="table-th">入库时间</th>
@@ -262,7 +263,7 @@ export default function BatchList() {
             <tbody>
               {paginatedBatches.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="table-td text-center py-16">
+                  <td colSpan={9} className="table-td text-center py-16">
                     <div className="flex flex-col items-center gap-3 text-brand-text-muted">
                       <Package className="w-12 h-12 opacity-30" />
                       <p>暂无匹配的批次记录</p>
@@ -291,6 +292,15 @@ export default function BatchList() {
                       <td className="table-td">
                         <span className="font-semibold text-brand-primary">{batch.quantity}</span>
                         <span className="text-xs text-brand-text-muted ml-1">件</span>
+                      </td>
+                      <td className="table-td">
+                        <div className="flex items-center gap-2 text-sm">
+                          <span className="text-emerald-600 font-medium">合格 {batch.qualityPassed}</span>
+                          <span className="text-gray-300">/</span>
+                          <span className={batch.qualityFailed > 0 ? 'text-rose-500 font-medium' : 'text-brand-text-muted'}>
+                            不合格 {batch.qualityFailed}
+                          </span>
+                        </div>
                       </td>
                       <td className="table-td">
                         <div className="flex items-center gap-1.5">

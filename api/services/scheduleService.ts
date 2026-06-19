@@ -46,6 +46,9 @@ export const scheduleService = {
     if (createOccupancy && appointment.type === 'rental' && appointment.dressItems.length > 0) {
       const customers = dataProvider.getAllCustomers();
       const customer = customers.find((c) => c.id === appointment.customerId);
+      const batches = dataProvider.getAllBatches();
+
+      const newOccupancyIds: string[] = [];
 
       appointment.dressItems.forEach((item) => {
         const occupancy = dataProvider.createOccupancy({
@@ -60,9 +63,21 @@ export const scheduleService = {
           orderIds: [appointment.id],
         });
 
-        dataProvider.updateBatchItem('', item.itemId, { status: 'rented', currentOrderId: appointment.id });
-        appointment.occupancyId = occupancy.id;
+        newOccupancyIds.push(occupancy.id);
+
+        for (const batch of batches) {
+          const batchItem = batch.items.find((bi) => bi.id === item.itemId);
+          if (batchItem) {
+            dataProvider.updateBatchItem(batch.id, item.itemId, { status: 'rented', currentOrderId: appointment.id });
+            break;
+          }
+        }
       });
+
+      appointment.occupancyIds = newOccupancyIds;
+      if (newOccupancyIds.length > 0) {
+        appointment.occupancyId = newOccupancyIds[0];
+      }
 
       dataProvider.updateAppointment(appointment.id, appointment);
     }
@@ -80,21 +95,28 @@ export const scheduleService = {
     const appointment = dataProvider.getAppointmentById(id);
     if (!appointment) return undefined;
 
-    if (appointment.occupancyId) {
-      const occupancy = dataProvider.getOccupancyById(appointment.occupancyId);
-      if (occupancy) {
+    const allOccupancies = dataProvider.getAllOccupancies();
+    const relatedOccupancies = allOccupancies.filter((o) =>
+      o.orderIds.includes(appointment.id),
+    );
+
+    if (relatedOccupancies.length > 0) {
+      const batches = dataProvider.getAllBatches();
+
+      relatedOccupancies.forEach((occupancy) => {
         dataProvider.updateOccupancy(occupancy.id, { status: 'cancelled' });
-        appointment.dressItems.forEach((item) => {
-          const batches = dataProvider.getAllBatches();
-          for (const batch of batches) {
-            const batchItem = batch.items.find((bi) => bi.id === item.itemId);
-            if (batchItem) {
-              dataProvider.updateBatchItem(batch.id, item.itemId, { status: 'available', currentOrderId: undefined });
-              break;
-            }
+
+        for (const batch of batches) {
+          const batchItem = batch.items.find((bi) => bi.id === occupancy.itemId);
+          if (batchItem) {
+            dataProvider.updateBatchItem(batch.id, occupancy.itemId, {
+              status: 'available',
+              currentOrderId: undefined,
+            });
+            break;
           }
-        });
-      }
+        }
+      });
     }
 
     return dataProvider.updateAppointment(id, { status: 'cancelled' });

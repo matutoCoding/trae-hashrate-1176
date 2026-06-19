@@ -93,6 +93,7 @@ export interface Appointment {
   deposit: number;
   remark: string;
   occupancyId?: string;
+  occupancyIds?: string[];
 }
 
 export interface Customer {
